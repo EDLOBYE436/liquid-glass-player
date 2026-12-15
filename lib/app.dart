@@ -1,0 +1,124 @@
+import 'package:flutter/material.dart';
+
+import 'app_scope.dart';
+import 'screens/home_shell.dart';
+import 'services/accounts_service.dart';
+import 'services/audio_effects.dart';
+import 'services/collections_service.dart';
+import 'services/lyrics_service.dart';
+import 'services/music_library.dart';
+import 'services/palette_service.dart';
+import 'services/player_service.dart';
+import 'services/settings_service.dart';
+import 'theme/palette.dart';
+import 'widgets/glass.dart';
+
+class LiquidPlayerApp extends StatefulWidget {
+  const LiquidPlayerApp({super.key});
+
+  @override
+  State<LiquidPlayerApp> createState() => _LiquidPlayerAppState();
+}
+
+class _LiquidPlayerAppState extends State<LiquidPlayerApp> {
+  late final MusicLibrary _library;
+  late final PlayerService _player;
+  late final SettingsService _settings;
+  late final AccountsService _accounts;
+  late final CollectionsService _collections;
+  late final LyricsService _lyrics;
+  late final PaletteService _palette;
+  late final AudioEffectsService _effects;
+
+  String? _lastRemembered;
+
+  @override
+  void initState() {
+    super.initState();
+    _library = MusicLibrary();
+    _player = PlayerService();
+    _settings = SettingsService();
+    _accounts = AccountsService();
+    _collections = CollectionsService();
+    _lyrics = LyricsService();
+    _palette = PaletteService();
+    _effects = AudioEffectsService();
+
+    _player.crossfade = _settings.crossfade;
+    _settings.addListener(_onSettingsChanged);
+    _player.addListener(_onPlayerChanged);
+
+    // Permission gate first, then the scan. Both are async and notify the UI.
+    _library.bootstrap();
+    _effects.load();
+  }
+
+  void _onSettingsChanged() {
+    _player.crossfade = _settings.crossfade;
+    final track = _player.current;
+    if (track != null && _settings.autoLyrics && _settings.lyricsSource != LyricsSource.off) {
+      _lyrics.lyricsFor(track, source: _settings.lyricsSource);
+    }
+  }
+
+  void _onPlayerChanged() {
+    final track = _player.current;
+    if (track == null || track.id == _lastRemembered) return;
+    _lastRemembered = track.id;
+    _collections.remember(track);
+    // Warm the palette a beat before the background asks for it.
+    _palette.forTrack(track);
+    // Same for lyrics: with auto-fetch on, the words are usually ready by the
+    // time the user opens the screen.
+    if (_settings.autoLyrics && _settings.lyricsSource != LyricsSource.off) {
+      _lyrics.lyricsFor(track, source: _settings.lyricsSource);
+    }
+  }
+
+  @override
+  void dispose() {
+    _settings.removeListener(_onSettingsChanged);
+    _player.removeListener(_onPlayerChanged);
+    _lyrics.dispose();
+    _player.dispose();
+    _library.dispose();
+    _settings.dispose();
+    _accounts.dispose();
+    _collections.dispose();
+    _effects.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AppScope(
+      library: _library,
+      player: _player,
+      settings: _settings,
+      accounts: _accounts,
+      collections: _collections,
+      lyrics: _lyrics,
+      palette: _palette,
+      effects: _effects,
+      child: MaterialApp(
+        title: 'Liquid Glass',
+        debugShowCheckedModeBanner: false,
+        theme: buildAppTheme(),
+        home: const HomeShell(),
+        builder: (context, child) {
+          return MediaQuery.withClampedTextScaling(
+            minScaleFactor: 0.9,
+            maxScaleFactor: 1.2,
+            child: ListenableBuilder(
+              listenable: _settings,
+              builder: (context, _) => GlassScope(
+                value: _settings.glassIntensity,
+                child: child ?? const SizedBox.shrink(),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}

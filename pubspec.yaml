@@ -1,0 +1,22 @@
+name: liquid_glass_player
+description: "Liquid Glass music player for the local audio library on Android and iOS."
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.5.0
+
+# No third-party plugins: every native capability (media scan, artwork, playback)
+# is implemented over a single platform channel, so the app builds without any
+# pub dependency drift on either platform.
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true

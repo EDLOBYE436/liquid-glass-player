@@ -1,0 +1,53 @@
+name: iOS unsigned IPA
+
+# Builds an unsigned IPA on a GitHub-hosted macOS runner. This is the path to
+# an iPhone build when you do not have a Mac: run the workflow, download the
+# artifact, then sign and install it on Windows with Sideloadly/AltStore using
+# your Apple ID. A signed App Store/TestFlight build still needs your team in
+# Xcode or an App Store Connect API key.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.3"
+          channel: stable
+          cache: true
+
+      - name: Generate iOS scaffold if missing
+        run: |
+          if [ ! -d "ios/Runner.xcodeproj" ]; then
+            flutter create --platforms=ios --org com.worldis391 --project-name liquid_glass_player .
+            cp platform/ios/Runner/AppDelegate.swift ios/Runner/AppDelegate.swift
+            cp platform/ios/Runner/Info.plist ios/Runner/Info.plist
+          fi
+
+      - name: Resolve packages
+        run: flutter pub get
+
+      - name: Build (no codesign)
+        run: flutter build ios --release --no-codesign
+
+      - name: Package IPA
+        run: |
+          mkdir -p build/ios/ipa/Payload
+          cp -R build/ios/iphoneos/Runner.app build/ios/ipa/Payload/
+          cd build/ios/ipa
+          zip -qry Runner-unsigned.ipa Payload
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Runner-unsigned-ipa
+          path: build/ios/ipa/Runner-unsigned.ipa
+          if-no-files-found: error
