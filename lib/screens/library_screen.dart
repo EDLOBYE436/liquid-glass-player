@@ -110,6 +110,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     ),
                     const SizedBox(width: 8),
                     GlassIconButton(
+                      icon: Icons.file_upload_rounded,
+                      size: 42,
+                      iconSize: 19,
+                      onTap: () => library.importFromFiles(),
+                    ),
+                    const SizedBox(width: 8),
+                    GlassIconButton(
                       icon: Icons.settings_rounded,
                       size: 42,
                       iconSize: 19,

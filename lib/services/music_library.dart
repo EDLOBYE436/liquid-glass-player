@@ -59,6 +59,32 @@ class MusicLibrary extends ChangeNotifier {
     return granted;
   }
 
+  Future<void> importFromFiles() async {
+    _error = null;
+    try {
+      final raw = await kMusicChannel
+          .invokeListMethod<Map<Object?, Object?>>('importAudioFiles') ??
+          const <Map<Object?, Object?>>[];
+      if (raw.isNotEmpty) {
+        final imported = raw.map(Track.fromMap).where((t) => t.uri.isNotEmpty);
+        final byId = <String, Track>{for (final track in _tracks) track.id: track};
+        for (final track in imported) {
+          byId[track.id] = track;
+        }
+        final merged = byId.values.toList()..sort((a, b) => _cmp(a.title, b.title));
+        _tracks = List.unmodifiable(merged);
+        _rebuildGroups();
+      }
+    } on PlatformException catch (e) {
+      _error = e.message ?? e.code;
+    } on MissingPluginException {
+      _error = 'File import is not available in this build.';
+    } catch (e) {
+      _error = e.toString();
+    }
+    notifyListeners();
+  }
+
   Future<void> refresh() async {
     if (_loading) return;
     _loading = true;

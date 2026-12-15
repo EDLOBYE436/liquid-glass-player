@@ -24,8 +24,6 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
-	<key>NSAppleMusicUsageDescription</key>
-	<string>Liquid Glass reads the audio stored on this device so it can list and play your songs, albums and artists.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Not used. This entry exists only because some device configurations require it.</string>
 	<key>UILaunchStoryboardName</key>

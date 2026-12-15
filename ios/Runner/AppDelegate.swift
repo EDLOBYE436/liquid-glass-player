@@ -1,6 +1,7 @@
 import AVFoundation
 import Flutter
 import MediaPlayer
+import UniformTypeIdentifiers
 import UIKit
 
 @main
@@ -29,12 +30,13 @@ import UIKit
 ///
 /// Cloud / DRM-only Apple Music items have no local asset and are skipped; the
 /// app only plays audio that physically exists on the device.
-final class MusicBridge {
+final class MusicBridge: NSObject, UIDocumentPickerDelegate {
   private let channelName = "com.worldis391/liquidmusic"
   private let scanQueue = DispatchQueue(label: "com.worldis391.liquidmusic.scan", qos: .userInitiated)
   private let artSize = CGSize(width: 512, height: 512)
 
   private var player: AVPlayer?
+  private var pendingImportResult: FlutterResult?
   private var finishedFlag = false
   private var endObserver: NSObjectProtocol?
 
@@ -50,9 +52,11 @@ final class MusicBridge {
   private func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
     switch call.method {
     case "hasMediaPermission":
-      result(MPMediaLibrary.authorizationStatus() == .authorized)
+      // iOS Files imports do not require Apple Music permission.
+      result(true)
     case "requestMediaPermission":
-      requestPermission(result)
+      // Keep the shared Flutter bootstrap flow, but never ask for Apple Music.
+      result(true)
     case "openSettings":
       if let url = URL(string: UIApplication.openSettingsURLString) {
         UIApplication.shared.open(url)
@@ -60,6 +64,8 @@ final class MusicBridge {
       result(true)
     case "scanSongs":
       scanSongs(result)
+    case "importAudioFiles":
+      importAudioFiles(result)
     case "play":
       let args = call.arguments as? [String: Any]
       result(play(uri: args?["uri"] as? String))
@@ -110,43 +116,113 @@ final class MusicBridge {
   // MARK: - Library scan
 
   private func scanSongs(_ result: @escaping FlutterResult) {
-    guard MPMediaLibrary.authorizationStatus() == .authorized else {
+    // Deliberately scan only files previously imported through Files.
+    scanQueue.async { [weak self] in
+      guard let self = self else { return }
+      let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("ImportedAudio", isDirectory: true)
+      let urls = (try? FileManager.default.contentsOfDirectory(
+        at: directory,
+        includingPropertiesForKeys: [.isRegularFileKey],
+        options: [.skipsHiddenFiles]
+      )) ?? []
+      let songs = self.fileTracks(urls: urls)
+      DispatchQueue.main.async {
+        result(songs)
+      }
+    }
+  }
+
+  private func fileTracks(urls: [URL]) -> [[String: Any]] {
+    urls.filter { $0.isFileURL }.compactMap { url in
+      let asset = AVURLAsset(url: url)
+      let seconds = CMTimeGetSeconds(asset.duration)
+      guard seconds.isFinite, seconds > 0 else { return nil }
+      return [
+        "id": "file:\(url.path)",
+        "title": url.deletingPathExtension().lastPathComponent,
+        "artist": "Imported file",
+        "album": "Files",
+        "albumId": "files",
+        "durationMs": Int((seconds * 1000).rounded()),
+        "uri": url.absoluteString,
+        "artPath": "",
+      ]
+    }
+  }
+
+  // MARK: - Files import
+
+  private func importAudioFiles(_ result: @escaping FlutterResult) {
+    guard let controller = UIApplication.shared.connectedScenes
+      .compactMap({ $0 as? UIWindowScene })
+      .flatMap({ $0.windows })
+      .first(where: { $0.isKeyWindow })?.rootViewController else {
       result([])
+      return
+    }
+
+    pendingImportResult = result
+    let picker = UIDocumentPickerViewController(
+      forOpeningContentTypes: [UTType.audio],
+      asCopy: true
+    )
+    picker.allowsMultipleSelection = true
+    picker.delegate = self
+    controller.present(picker, animated: true)
+  }
+
+  func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+    let result = pendingImportResult
+    pendingImportResult = nil
+    guard !urls.isEmpty else {
+      result?([])
       return
     }
 
     scanQueue.async { [weak self] in
       guard let self = self else { return }
-      let items = MPMediaQuery.songs().items ?? []
-      let artDirectory = self.artworkDirectory()
-      var songs: [[String: Any]] = []
-      songs.reserveCapacity(items.count)
+      let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("ImportedAudio", isDirectory: true)
+      try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      var tracks: [[String: Any]] = []
 
-      for item in items {
-        // Cloud items and DRM-protected subscription tracks have no local asset.
-        if item.isCloudItem { continue }
-        if item.hasProtectedAsset { continue }
-        guard let assetURL = item.assetURL else { continue }
-        let duration = item.playbackDuration
-        if duration < 15 { continue }
-
-        let albumKey = String(item.albumPersistentID)
-        songs.append([
-          "id": String(item.persistentID),
-          "title": item.title ?? "Unknown title",
-          "artist": item.artist ?? "Unknown artist",
-          "album": item.albumTitle ?? "Unknown album",
-          "albumId": albumKey,
-          "durationMs": Int((duration * 1000).rounded()),
-          "uri": assetURL.absoluteString,
-          "artPath": self.artworkPath(for: item, albumKey: albumKey, directory: artDirectory),
-        ])
+      for source in urls {
+        let name = source.lastPathComponent
+        let destination = directory.appendingPathComponent(name)
+        do {
+          if FileManager.default.fileExists(atPath: destination.path) {
+            try FileManager.default.removeItem(at: destination)
+          }
+          try FileManager.default.copyItem(at: source, to: destination)
+          let asset = AVURLAsset(url: destination)
+          let duration = CMTimeGetSeconds(asset.duration)
+          let title = source.deletingPathExtension().lastPathComponent
+          tracks.append([
+            "id": "file:\(destination.path)",
+            "title": title,
+            "artist": "Imported file",
+            "album": "Files",
+            "albumId": "files",
+            "durationMs": duration.isFinite ? Int((duration * 1000).rounded()) : 0,
+            "uri": destination.absoluteString,
+            "artPath": "",
+          ])
+        } catch {
+          continue
+        }
       }
 
       DispatchQueue.main.async {
-        result(songs)
+        result?(tracks)
       }
     }
+  }
+
+  func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+    let result = pendingImportResult
+    pendingImportResult = nil
+    result?([])
   }
 
   private func artworkDirectory() -> URL {
