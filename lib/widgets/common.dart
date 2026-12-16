@@ -252,7 +252,13 @@ class GlassButton extends StatelessWidget {
               Icon(icon, size: 16, color: Pal.ink),
               const SizedBox(width: 8),
             ],
-            Text(label, style: T.body.copyWith(color: Pal.ink, fontWeight: FontWeight.w600)),
+            Flexible(
+              child: Text(
+                label,
+                textAlign: TextAlign.center,
+                style: T.body.copyWith(color: Pal.ink, fontWeight: FontWeight.w600),
+              ),
+            ),
           ],
         ),
       ),

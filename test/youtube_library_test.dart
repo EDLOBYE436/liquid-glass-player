@@ -213,4 +213,52 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
     await wait(t, 2);
   });
+  for (final size in [
+    const Size(320, 568),
+    const Size(390, 844),
+    const Size(430, 932),
+    const Size(844, 390)
+  ]) {
+    testWidgets('playlist view at $size', (t) async {
+      storage = jsonEncode({
+        'screenOff': true,
+        'items': [
+          SavedYouTube.parse(playlist,
+              name:
+                  'Study music for the evening 2026 long playlist name with extra text'),
+          SavedYouTube.parse(video1, name: 'First track'),
+          SavedYouTube.parse(video2, name: 'Second track')
+        ]
+      });
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      addTearDown(t.view.resetViewInsets);
+      t.view.physicalSize = size;
+      t.view.devicePixelRatio = 1;
+      t.platformDispatcher.textScaleFactorTestValue = 1.3;
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      await t.pumpWidget(const LiquidPlayerApp());
+      await wait(t);
+      await tap(t, 'Library');
+      await tap(t, 'YouTube playlists');
+      await t.enterText(find.byType(TextField),
+          'https://www.youtube.com/watch?v=M7lc1UVf-VE&list=PLabc123&index=6');
+      await wait(t);
+      t.view.viewInsets = FakeViewPadding(bottom: size.height * 0.36);
+      await wait(t);
+      t.view.viewInsets = FakeViewPadding.zero;
+      await t.testTextInput.receiveAction(TextInputAction.done);
+      await wait(t);
+      expect(find.text('Already in your library.'), findsOneWidget);
+      await t.scrollUntilVisible(find.text('Listening mode'), 115,
+          scrollable: find.byType(Scrollable).first);
+      await wait(t);
+      await t.ensureVisible(find.text('Listening mode').first);
+      await wait(t);
+      await tap(t, 'Listening mode');
+      expect(launches.single['listening'], isTrue);
+      await t.pumpWidget(const SizedBox.shrink());
+      await wait(t, 2);
+    });
+  }
 }
