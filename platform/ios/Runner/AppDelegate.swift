@@ -2,6 +2,8 @@ import AVFoundation
 import CoreMotion
 import Flutter
 import UIKit
+import SafariServices
+import WebKit
 import UniformTypeIdentifiers
 
 @main
@@ -61,12 +63,16 @@ final class MotionBridge: NSObject, FlutterStreamHandler {
 /// `ImportedAudio`), so files dropped through the Files app are picked up
 /// without any Apple Music permission.
 ///
-/// Playback: `AVAudioEngine` + `AVAudioUnitEQ`. The equalizer belongs to this
-/// app and runs on the decoded signal, not the device's system effect chain.
-final class MusicBridge: NSObject, UIDocumentPickerDelegate {
+/// AVAudioPlayer handles normal files. Non-flat EQ uses a private audio graph.
+final class MusicBridge: NSObject, UIDocumentPickerDelegate, AVAudioPlayerDelegate {
   private let channelName = "com.worldis391/liquidmusic"
   private let scanQueue = DispatchQueue(label: "com.worldis391.liquidmusic.scan", qos: .userInitiated)
-  private let artSize = CGSize(width: 600, height: 600)
+  private var direct: AVAudioPlayer?
+  private var currentURL: URL?
+  private var generation: UInt = 0
+  private var failure: String?
+  private var usingGraph: Bool { audioFile != nil }
+  private var needsEQ: Bool { eqEnabled && eqGains.contains { abs($0) > 0.01 } }
 
   private let engine = AVAudioEngine()
   private let playerNode = AVAudioPlayerNode()
@@ -92,14 +98,13 @@ final class MusicBridge: NSObject, UIDocumentPickerDelegate {
   // MARK: Channel
 
   func register(messenger: FlutterBinaryMessenger) {
-    prepareEngine()
     let channel = FlutterMethodChannel(name: channelName, binaryMessenger: messenger)
     channel.setMethodCallHandler { [weak self] call, result in
       self?.handle(call, result: result)
     }
   }
 
-  private func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+  func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
     switch call.method {
     case "hasMediaPermission":
       result(true)
@@ -116,23 +121,49 @@ final class MusicBridge: NSObject, UIDocumentPickerDelegate {
       importAudioFiles(result)
     case "openYouTube":
       let args = call.arguments as? [String: Any]
-      guard let raw = args?["url"] as? String, let url = URL(string: raw),
-            url.scheme == "https", url.host == "www.youtube.com",
-            url.user == nil, url.password == nil, url.port == nil else {
+      guard let raw = args?["url"] as? String, let url = YouTubeDestination.validate(raw),
+            let host = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+              .flatMap({ $0.windows }).first(where: { $0.isKeyWindow })?.rootViewController,
+            host.presentedViewController == nil else {
         result(false)
         return
       }
-      // Universal links leave the Google session in YouTube or the system browser.
-      UIApplication.shared.open(url, options: [:]) { opened in result(opened) }
+      let screen: UIViewController
+      if let media = YouTubeMedia(url), media.playlist != "LL", media.playlist != "WL",
+         args?["website"] as? Bool != true {
+        let player = YouTubePlayerController(url: url, media: media)
+        let nav = UINavigationController(rootViewController: player)
+        nav.overrideUserInterfaceStyle = .dark
+        nav.navigationBar.tintColor = .white
+        nav.modalPresentationStyle = .fullScreen
+        screen = nav
+      } else {
+        screen = YouTubeDestination.browser(for: url)
+      }
+      pause()
+      try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+      host.present(screen, animated: true)
+      result(true)
     case "play":
       let args = call.arguments as? [String: Any]
-      result(play(uri: args?["uri"] as? String))
+      do {
+        try play(uri: args?["uri"] as? String)
+        result(true)
+      } catch {
+        teardownPlayer()
+        result(playerError("play", error))
+      }
     case "pause":
       pause()
       result(nil)
     case "resume":
-      resume()
-      result(nil)
+      do {
+        try resume()
+        result(true)
+      } catch {
+        playing = false
+        result(playerError("resume", error))
+      }
     case "stop":
       teardownPlayer()
       result(nil)
@@ -145,7 +176,8 @@ final class MusicBridge: NSObject, UIDocumentPickerDelegate {
     case "setVolume":
       let value = Float((call.arguments as? NSNumber)?.doubleValue ?? 1)
       volume = max(0, min(1, value))
-      playerNode.volume = volume
+      if engineConfigured { playerNode.volume = volume }
+      direct?.volume = volume
       result(nil)
     case "eqInfo":
       result(equalizerInfo())
@@ -157,7 +189,18 @@ final class MusicBridge: NSObject, UIDocumentPickerDelegate {
           eqGains[index] = Float(value) / 100.0
         }
       }
-      applyEqualizer()
+      if needsEQ && !usingGraph, let url = currentURL, !completedFlag {
+        let time = positionSeconds()
+        let wasPlaying = playing
+        do {
+          try start(url, at: time, autoplay: wasPlaying)
+        } catch {
+          failure = playerError("equalizer", error).message
+          playing = false
+        }
+      } else if usingGraph {
+        applyEqualizer()
+      }
       result(nil)
     default:
       result(FlutterMethodNotImplemented)
@@ -179,9 +222,12 @@ final class MusicBridge: NSObject, UIDocumentPickerDelegate {
       band.gain = 0
       band.bypass = false
     }
+  }
+
+  private func activate() throws {
     let session = AVAudioSession.sharedInstance()
-    try? session.setCategory(.playback, mode: .default, options: [])
-    try? session.setActive(true)
+    try session.setCategory(.playback, mode: .default)
+    try session.setActive(true)
   }
 
   private func applyEqualizer() {
@@ -214,7 +260,7 @@ final class MusicBridge: NSObject, UIDocumentPickerDelegate {
       .compactMap({ $0 as? UIWindowScene })
       .flatMap({ $0.windows })
       .first(where: { $0.isKeyWindow })?.rootViewController else {
-      result([])
+      result(FlutterError(code: "files_unavailable", message: "Cannot present Files right now.", details: nil))
       return
     }
 
@@ -240,7 +286,10 @@ final class MusicBridge: NSObject, UIDocumentPickerDelegate {
       try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
       var tracks: [[String: Any]] = []
 
+      var importError: NSError?
       for source in urls {
+        let scoped = source.startAccessingSecurityScopedResource()
+        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
         let destination = directory.appendingPathComponent(source.lastPathComponent)
         do {
           if source.standardizedFileURL != destination.standardizedFileURL {
@@ -255,11 +304,16 @@ final class MusicBridge: NSObject, UIDocumentPickerDelegate {
           }
           tracks.append(self.track(for: destination))
         } catch {
-          continue
+          importError = error as NSError
         }
       }
 
       DispatchQueue.main.async {
+        if tracks.isEmpty, let error = importError {
+          result?(FlutterError(code: "file_copy", message: "Files: " + error.localizedDescription,
+                               details: error.code))
+          return
+        }
         result?(tracks)
       }
     }
@@ -285,7 +339,9 @@ final class MusicBridge: NSObject, UIDocumentPickerDelegate {
         options: [.skipsHiddenFiles]
       ) {
         for case let url as URL in enumerator where Self.isAudio(url) {
-          songs.append(self.track(for: url))
+          if (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+            songs.append(self.track(for: url))
+          }
         }
       }
 
@@ -362,86 +418,156 @@ final class MusicBridge: NSObject, UIDocumentPickerDelegate {
 
   // MARK: Playback
 
-  private func play(uri: String?) -> Bool {
-    guard let raw = uri, let url = URL(string: raw), url.isFileURL else { return false }
-    prepareEngine()
+  private func playerError(_ stage: String, _ error: Error) -> FlutterError {
+    let e = error as NSError
+    let message = "\(stage) · \(e.domain) \(e.code). \(e.localizedDescription)"
+    return FlutterError(code: "audio_\(stage)", message: message, details: e.code)
+  }
 
-    do {
-      let file = try AVAudioFile(forReading: url)
-      teardownPlayer()
+  private func problem(_ code: Int, _ message: String) -> NSError {
+    NSError(domain: "LiquidAudio", code: code, userInfo: [NSLocalizedDescriptionKey: message])
+  }
 
-      let format = file.processingFormat
-      let session = AVAudioSession.sharedInstance()
-      try? session.setCategory(.playback, mode: .default, options: [])
-      try? session.setActive(true)
-
-      engine.connect(playerNode, to: equalizer, format: format)
-      engine.connect(equalizer, to: engine.mainMixerNode, format: format)
-      engine.prepare()
-      try engine.start()
-
-      audioFile = file
-      durationSeconds = Double(file.length) / format.sampleRate
-      baseSeconds = 0
-      completedFlag = false
-
-      playerNode.volume = volume
-      playerNode.scheduleFile(file, at: nil, completionHandler: nil)
-      playerNode.play()
-      playing = true
-
-      applyEqualizer()
-      return true
-    } catch {
-      teardownPlayer()
-      return false
+  private func play(uri: String?) throws {
+    guard let raw = uri, let url = URL(string: raw), url.isFileURL,
+          FileManager.default.isReadableFile(atPath: url.path) else {
+      throw problem(1, "File unavailable. Download it in Files, then add it again.")
     }
+    try start(url, at: 0, autoplay: true)
+  }
+
+  private func start(_ url: URL, at time: Double, autoplay: Bool) throws {
+    teardownPlayer()
+    try activate()
+    if needsEQ {
+      do {
+        try startGraph(url, at: time, autoplay: autoplay)
+        currentURL = url
+        return
+      } catch {
+        // Still play the file if the output route rejects this graph format.
+        teardownPlayer()
+      }
+    }
+
+    let player = try AVAudioPlayer(contentsOf: url)
+    player.delegate = self
+    player.volume = volume
+    guard player.duration.isFinite, player.duration > 0, player.prepareToPlay() else {
+      throw problem(2, "Cannot decode this file. Try a downloaded MP3, AAC, WAV or M4A.")
+    }
+    player.currentTime = min(time, player.duration)
+    if autoplay && !player.play() { throw problem(3, "Audio output did not start.") }
+    durationSeconds = player.duration
+    playing = autoplay
+    direct = player
+    currentURL = url
+  }
+
+  private func startGraph(_ url: URL, at time: Double, autoplay: Bool) throws {
+    let file = try AVAudioFile(forReading: url)
+    let format = file.processingFormat
+    guard format.sampleRate > 0, format.channelCount > 0, format.channelCount <= 2,
+          file.length > 0, file.length <= Int64(UInt32.max) else {
+      throw problem(4, "Equalizer cannot process this file.")
+    }
+    prepareEngine()
+    engine.connect(playerNode, to: equalizer, format: format)
+    engine.connect(equalizer, to: engine.mainMixerNode, format: format)
+    for (index, frequency) in Self.bandFrequencies.enumerated() {
+      equalizer.bands[index].frequency = min(frequency, Float(format.sampleRate * 0.48))
+    }
+    playerNode.volume = volume
+    applyEqualizer()
+    audioFile = file
+    durationSeconds = Double(file.length) / format.sampleRate
+    schedule(file, at: time)
+    engine.prepare()
+    try engine.start()
+    if autoplay { playerNode.play() }
+    playing = autoplay
+  }
+
+  private func schedule(_ file: AVAudioFile, at seconds: Double) {
+    generation &+= 1
+    let token = generation
+    playerNode.stop()
+    let rate = file.processingFormat.sampleRate
+    let frame = min(file.length - 1, AVAudioFramePosition(max(0, seconds) * rate))
+    baseSeconds = Double(frame) / rate
+    completedFlag = false
+    playerNode.scheduleSegment(file, startingFrame: frame,
+      frameCount: AVAudioFrameCount(file.length - frame), at: nil,
+      completionCallbackType: .dataPlayedBack) { [weak self] _ in
+      DispatchQueue.main.async {
+        guard let self = self, token == self.generation else { return }
+        self.playing = false
+        self.completedFlag = true
+      }
+    }
+  }
+
+  func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+    guard player === direct else { return }
+    playing = false
+    completedFlag = flag
+    if !flag { failure = "Playback ended unexpectedly. Try reopening the track." }
+  }
+
+  func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+    guard player === direct else { return }
+    playing = false
+    failure = error?.localizedDescription ?? "Could not decode the audio file."
   }
 
   private func pause() {
-    guard playing else { return }
-    // AVAudioPlayerNode keeps its sample timeline when paused.
-    playerNode.pause()
+    if usingGraph {
+      playerNode.pause()
+      engine.pause()
+    }
+    direct?.pause()
     playing = false
   }
 
-  private func resume() {
-    guard audioFile != nil, !playing else { return }
-    if engine.isRunning == false {
-      try? engine.start()
-    }
-    playerNode.play()
-    playing = true
-  }
-
-  private func seek(toMilliseconds ms: Int) {
-    guard let file = audioFile else { return }
-    let format = file.processingFormat
-    let clamped = max(0, min(Double(ms) / 1000.0, durationSeconds))
-    let frame = AVAudioFramePosition(clamped * format.sampleRate)
-    let remaining = file.length - frame
-    guard remaining > 0 else { return }
-
-    let wasPlaying = playing
-    playerNode.stop()
-    baseSeconds = clamped
-
-    let frames = AVAudioFrameCount(min(remaining, AVAudioFramePosition(UInt32.max)))
-    playerNode.scheduleSegment(file, startingFrame: frame, frameCount: frames, at: nil)
-    if wasPlaying {
+  private func resume() throws {
+    try activate()
+    if let player = direct {
+      guard player.play() else { throw problem(5, "Could not restart audio.") }
+    } else if usingGraph {
+      if !engine.isRunning { try engine.start() }
       playerNode.play()
+    } else {
+      throw problem(6, "Select the file again.")
     }
+    playing = true
     completedFlag = false
   }
 
-  private func teardownPlayer() {
-    playerNode.stop()
-    if engine.isRunning {
-      engine.stop()
+  private func seek(toMilliseconds ms: Int) {
+    let target = max(0, min(Double(ms) / 1000.0, durationSeconds))
+    completedFlag = false
+    if let player = direct {
+      player.currentTime = target
+    } else if let file = audioFile {
+      schedule(file, at: target)
+      if playing && engine.isRunning { playerNode.play() }
     }
-    engine.disconnectNodeOutput(playerNode)
-    engine.disconnectNodeOutput(equalizer)
+  }
+
+  private func teardownPlayer() {
+    generation &+= 1
+    direct?.delegate = nil
+    direct?.stop()
+    direct = nil
+    if engineConfigured && audioFile != nil {
+      playerNode.stop()
+      engine.stop()
+      engine.disconnectNodeOutput(playerNode)
+      engine.disconnectNodeOutput(equalizer)
+    }
     audioFile = nil
+    currentURL = nil
+    failure = nil
     durationSeconds = 0
     baseSeconds = 0
     playing = false
@@ -449,33 +575,258 @@ final class MusicBridge: NSObject, UIDocumentPickerDelegate {
   }
 
   private func positionSeconds() -> Double {
-    guard let nodeTime = playerNode.lastRenderTime,
+    if let player = direct { return player.currentTime }
+    guard usingGraph, let nodeTime = playerNode.lastRenderTime,
           let playerTime = playerNode.playerTime(forNodeTime: nodeTime),
-          playerTime.sampleRate > 0 else {
-      return baseSeconds
-    }
+          playerTime.sampleRate > 0 else { return baseSeconds }
     return baseSeconds + Double(playerTime.sampleTime) / playerTime.sampleRate
   }
 
   private func stateMap() -> [String: Any] {
-    var positionMs = Int(positionSeconds() * 1000)
-    let durationMs = Int(durationSeconds * 1000)
-    if positionMs < 0 { positionMs = 0 }
-    if durationMs > 0 { positionMs = min(positionMs, durationMs) }
-
-    var finished = completedFlag
-    if playing, durationMs > 0, positionMs >= durationMs - 250 {
-      finished = true
-      completedFlag = true
-      playing = false
-    }
-    if finished { completedFlag = false }
-
-    return [
-      "playing": playing,
-      "positionMs": positionMs,
-      "durationMs": durationMs,
-      "completed": finished,
+    let seconds = positionSeconds()
+    let position = seconds.isFinite ? min(max(0, seconds), durationSeconds) : 0
+    let active = direct?.isPlaying ?? (usingGraph && engine.isRunning && playerNode.isPlaying)
+    var snapshot: [String: Any] = [
+      "playing": playing && active,
+      "positionMs": Int(position * 1000),
+      "durationMs": Int(durationSeconds * 1000),
+      "completed": completedFlag,
+      "output": usingGraph ? "eq" : "direct",
     ]
+    if let error = failure { snapshot["error"] = error }
+    failure = nil
+    completedFlag = false
+    return snapshot
+  }
+}
+
+// MARK: - YouTube
+
+/// Google sign-in, registration, searches and private libraries use the same
+/// Safari presentation. The app never sees credentials, cookies or form data.
+enum YouTubeDestination {
+  static func validate(_ raw: String) -> URL? {
+    guard let url = URL(string: raw), url.scheme == "https", url.user == nil,
+          url.password == nil, url.port == nil, url.fragment == nil else { return nil }
+    if url.absoluteString == "https://accounts.google.com/SignUp?continue=https%3A%2F%2Fwww.youtube.com%2F" {
+      return url
+    }
+    guard url.host == "www.youtube.com" else { return nil }
+    switch url.path {
+    case "/", "/results", "/feed/playlists", "/feed/library", "/watch", "/playlist":
+      return url
+    case "/signin":
+      return url.absoluteString == "https://www.youtube.com/signin?next=%2Ffeed%2Fplaylists" ? url : nil
+    default:
+      return nil
+    }
+  }
+
+  static func browser(for url: URL) -> SFSafariViewController {
+    let browser = SFSafariViewController(url: url)
+    browser.preferredBarTintColor = UIColor(red: 0.08, green: 0.05, blue: 0.16, alpha: 1)
+    browser.preferredControlTintColor = .white
+    browser.dismissButtonStyle = .done
+    browser.modalPresentationStyle = .fullScreen
+    return browser
+  }
+}
+
+/// Only the validated identifiers below reach the official IFrame player.
+/// The signed-in YouTube site is always available as a playback alternative.
+struct YouTubeMedia {
+  let video: String?
+  let playlist: String?
+  let index: Int?
+  let seconds: Int
+
+  init?(_ url: URL) {
+    guard url.host == "www.youtube.com", url.scheme == "https",
+          url.path == "/watch" || url.path == "/playlist" else { return nil }
+    let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+    func value(_ name: String) -> String? {
+      params.first { $0.name == name }?.value
+    }
+    if let v = value("v"), v.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) == nil { return nil }
+    if let list = value("list"), list.range(of: "^[A-Za-z0-9_-]{2,128}$", options: .regularExpression) == nil { return nil }
+    video = value("v")
+    playlist = value("list")
+    guard video != nil || playlist != nil else { return nil }
+    if let i = Int(value("index") ?? ""), (1...999999).contains(i) {
+      index = i - 1
+    } else {
+      index = nil
+    }
+    var total = 0, number = 0
+    for c in (value("t") ?? "").prefix(18) {
+      if let digit = c.wholeNumberValue {
+        number = min(604800, number * 10 + digit)
+      } else {
+        total += number * (c == "h" ? 3600 : c == "m" ? 60 : 1)
+        number = 0
+      }
+    }
+    seconds = min(total + number, 604800)
+  }
+
+  func document(origin: String) throws -> String {
+    var vars: [String: Any] = [
+      "autoplay": 1, "controls": 1, "playsinline": 1, "start": seconds, "origin": origin
+    ]
+    if let list = playlist {
+      vars["listType"] = "playlist"
+      vars["list"] = list
+      if let index = index { vars["index"] = index }
+    }
+    var options: [String: Any] = ["width": "100%", "height": "100%", "playerVars": vars]
+    if let id = video { options["videoId"] = id }
+    let encoded = try JSONSerialization.data(withJSONObject: options)
+    let config = String(decoding: encoded, as: UTF8.self)
+    return """
+    <!doctype html>
+    <html lang="en"><head>
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="referrer" content="strict-origin-when-cross-origin">
+    <style>
+    *{box-sizing:border-box}body{margin:0;background:#130c27;color:white;font:16px -apple-system,sans-serif}
+    main{min-height:100vh;display:flex;flex-direction:column;justify-content:center;gap:16px}
+    #stage{width:100%;height:max(202px,min(56.25vw,100vh));background:#000}
+    iframe{display:block;border:none}nav{display:flex;align-items:center;justify-content:center;gap:12px}
+    button{color:white;font:inherit;background:#ffffff1c;border:1px solid #ffffff60;border-radius:28px;padding:12px 18px}
+    nav[hidden],p[hidden]{display:none}p{text-align:center;color:#ddd;margin:0 16px}
+    </style></head><body><main>
+    <div id="stage"><div id="player"></div></div>
+    <nav hidden><button id="prev">Previous</button><button id="next">Next</button></nav>
+    <p id="status" role="status">Loading YouTube…</p></main>
+    <script>
+    const config=\(config);
+    const note=document.querySelector('#status');
+    const nav=document.querySelector('nav');
+    let player,started=false;
+    function useSite(){location.href='liquid-player://site';}
+    const timer=setTimeout(()=>{if(!started)useSite()},14000);
+    function onYouTubeIframeAPIReady(){
+      config.events={
+        onReady:({target})=>{
+          started=true;clearTimeout(timer);note.hidden=true;
+          const opts=config.playerVars;
+          if(opts.list){
+            nav.hidden=false;
+            if(!config.videoId || opts.index!==undefined){
+              target.loadPlaylist({listType:'playlist',list:opts.list,index:opts.index||0,startSeconds:opts.start});
+              return;
+            }
+          }
+          target.playVideo();
+        },
+        onError:useSite,
+        onAutoplayBlocked:()=>{note.textContent='Tap Play in the video to start.';note.hidden=false;},
+        onStateChange:({target,data})=>{
+          if(data===1){
+            const queue=target.getPlaylist()||[],index=target.getPlaylistIndex();
+            nav.hidden=queue.length<2;
+            note.hidden=nav.hidden||index<0;
+            if(!note.hidden)note.textContent=(index+1)+' / '+queue.length;
+          }
+        }
+      };
+      player=new YT.Player('player',config);
+    }
+    document.querySelector('#prev').onclick=()=>player.previousVideo();
+    document.querySelector('#next').onclick=()=>player.nextVideo();
+    </script>
+    <script src="https://www.youtube.com/iframe_api" onerror="useSite()"></script>
+    </body></html>
+    """
+  }
+}
+
+final class YouTubePlayerController: UIViewController, WKNavigationDelegate {
+  private let url: URL
+  private let media: YouTubeMedia
+  private var webView: WKWebView?
+  private var leaving = false
+
+  init(url: URL, media: YouTubeMedia) {
+    self.url = url
+    self.media = media
+    super.init(nibName: nil, bundle: nil)
+  }
+
+  required init?(coder: NSCoder) { return nil }
+
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    title = media.playlist == nil ? "YouTube" : "YouTube playlist"
+    view.backgroundColor = UIColor(red: 0.075, green: 0.047, blue: 0.15, alpha: 1)
+    navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done,
+      target: self, action: #selector(close))
+    navigationItem.rightBarButtonItem = UIBarButtonItem(title: "YouTube site",
+      style: .plain, target: self, action: #selector(useSite))
+    let configuration = WKWebViewConfiguration()
+    configuration.allowsInlineMediaPlayback = true
+    configuration.mediaTypesRequiringUserActionForPlayback = []
+    configuration.allowsPictureInPictureMediaPlayback = false
+    let player = WKWebView(frame: .zero, configuration: configuration)
+    player.isOpaque = false
+    player.navigationDelegate = self
+    player.translatesAutoresizingMaskIntoConstraints = false
+    view.addSubview(player)
+    NSLayoutConstraint.activate([
+      player.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+      player.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+      player.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+      player.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+    ])
+    webView = player
+    guard let id = Bundle.main.bundleIdentifier?.lowercased(),
+          let origin = URL(string: "https://" + id),
+          let html = try? media.document(origin: origin.absoluteString) else {
+      DispatchQueue.main.async { [weak self] in self?.useSite() }
+      return
+    }
+    player.loadHTMLString(html, baseURL: origin)
+  }
+
+  private func releasePlayer() {
+    webView?.navigationDelegate = nil
+    webView?.stopLoading()
+    webView?.removeFromSuperview()
+    webView = nil
+  }
+
+  @objc private func close() {
+    leaving = true
+    releasePlayer()
+    dismiss(animated: true)
+  }
+
+  @objc private func useSite() {
+    guard !leaving, let host = navigationController?.presentingViewController else { return }
+    leaving = true
+    releasePlayer()
+    let site = YouTubeDestination.browser(for: url)
+    dismiss(animated: false) { host.present(site, animated: false) }
+  }
+
+  func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+               decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+    if action.request.url?.scheme == "liquid-player" ||
+       (action.targetFrame?.isMainFrame != false && action.navigationType == .linkActivated) {
+      decisionHandler(.cancel)
+      DispatchQueue.main.async { [weak self] in self?.useSite() }
+      return
+    }
+    decisionHandler(.allow)
+  }
+
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { useSite() }
+
+  override func viewWillDisappear(_ animated: Bool) {
+    super.viewWillDisappear(animated)
+    if isBeingDismissed || navigationController?.isBeingDismissed == true {
+      leaving = true
+      releasePlayer()
+    }
   }
 }

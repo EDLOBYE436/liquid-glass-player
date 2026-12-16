@@ -33,6 +33,8 @@ class _LiquidPlayerAppState extends State<LiquidPlayerApp> {
   late final MotionService _motion;
 
   String? _lastRemembered;
+  String? _shownError;
+  final _messenger = GlobalKey<ScaffoldMessengerState>();
 
   @override
   void initState() {
@@ -67,6 +69,18 @@ class _LiquidPlayerAppState extends State<LiquidPlayerApp> {
   }
 
   void _onPlayerChanged() {
+    final error = _player.error;
+    if (error != null && _shownError != error) {
+      _messenger.currentState
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(
+          duration: const Duration(seconds: 8),
+          content: Text(error),
+          action: SnackBarAction(label: 'Retry', onPressed: _player.toggle),
+        ));
+    }
+    _shownError = error;
+    if (!_player.isPlaying) return;
     final track = _player.current;
     if (track == null || track.id == _lastRemembered) return;
     _lastRemembered = track.id;
@@ -108,6 +122,7 @@ class _LiquidPlayerAppState extends State<LiquidPlayerApp> {
       effects: _effects,
       motion: _motion,
       child: MaterialApp(
+        scaffoldMessengerKey: _messenger,
         title: 'Liquid Glass',
         debugShowCheckedModeBanner: false,
         theme: buildAppTheme(),

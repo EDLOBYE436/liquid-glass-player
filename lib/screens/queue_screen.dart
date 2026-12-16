@@ -187,7 +187,7 @@ class _NowPlayingRow extends StatelessWidget {
                 Positioned.fill(
                   child: ArtImage(
                     artPath: track.artPath,
-                    seed: track.album,
+                    seed: track.id,
                     cacheWidthPx: 160,
                     borderRadius: BorderRadius.circular(14),
                   ),
@@ -258,7 +258,7 @@ class _PlayedRow extends StatelessWidget {
               height: 34,
               child: ArtImage(
                 artPath: track.artPath,
-                seed: track.album,
+                seed: track.id,
                 cacheWidthPx: 100,
                 borderRadius: BorderRadius.circular(10),
               ),
@@ -308,7 +308,7 @@ class _QueueRow extends StatelessWidget {
               height: 44,
               child: ArtImage(
                 artPath: track.artPath,
-                seed: track.album,
+                seed: track.id,
                 cacheWidthPx: 140,
                 borderRadius: BorderRadius.circular(13),
               ),

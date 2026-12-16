@@ -23,7 +23,7 @@ class SettingsService extends ChangeNotifier {
   LyricsSource _lyricsSource = LyricsSource.lrclib;
   bool _showTranslation = false;
 
-  Duration _crossfade = const Duration(seconds: 6);
+  Duration _crossfade = Duration.zero;
   bool _normalize = false;
 
   bool _albumColorBackground = true;

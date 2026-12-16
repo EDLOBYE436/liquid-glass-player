@@ -106,8 +106,10 @@ class MainActivity : FlutterActivity() {
 
     private fun openYouTube(url: String): Boolean {
         val uri = Uri.parse(url)
-        if (uri.scheme != "https" || uri.authority != "www.youtube.com") return false
-        for (target in listOf("com.google.android.youtube", null)) {
+        val registration = url == "https://accounts.google.com/SignUp?continue=https%3A%2F%2Fwww.youtube.com%2F"
+        if (uri.scheme != "https" || (uri.authority != "www.youtube.com" && !registration)) return false
+        val targets = if (registration || uri.path == "/signin") listOf(null) else listOf("com.google.android.youtube", null)
+        for (target in targets) {
             try {
                 startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage(target))
                 return true

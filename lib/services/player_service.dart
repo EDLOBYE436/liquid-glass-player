@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 import '../models/track.dart';
 import 'bridge.dart';
@@ -14,20 +15,24 @@ enum RepeatMode { off, one, all }
 /// time. Native state is polled instead of pushed, which keeps the platform
 /// code small and identical on both platforms.
 class PlayerService extends ChangeNotifier {
-  PlayerService({PlaybackBridge? bridge}) : _bridge = bridge ?? const PlaybackBridge();
+  PlayerService({PlaybackBridge? bridge})
+      : _bridge = bridge ?? const PlaybackBridge();
 
   final PlaybackBridge _bridge;
   final List<Track> _queue = <Track>[];
   final List<int> _keys = <int>[];
   final List<int> _history = <int>[];
   final math.Random _random = math.Random();
-  final ValueNotifier<Duration> position = ValueNotifier<Duration>(Duration.zero);
+  final ValueNotifier<Duration> position =
+      ValueNotifier<Duration>(Duration.zero);
   int _nextKey = 0;
 
   static const Duration _pollInterval = Duration(milliseconds: 280);
 
   Timer? _ticker;
   bool _ticking = false;
+  int _generation = 0;
+  bool _loading = false;
 
   int _index = -1;
   bool _playing = false;
@@ -37,7 +42,7 @@ class PlayerService extends ChangeNotifier {
   String? _error;
   double _volume = 0.85;
   double _appliedVolume = -1;
-  Duration _crossfade = const Duration(seconds: 6);
+  Duration _crossfade = Duration.zero;
 
   List<Track> get queue => List<Track>.unmodifiable(_queue);
 
@@ -46,12 +51,15 @@ class PlayerService extends ChangeNotifier {
   List<int> get queueKeys => List<int>.unmodifiable(_keys);
 
   int get index => _index;
-  Track? get current => (_index >= 0 && _index < _queue.length) ? _queue[_index] : null;
+  Track? get current =>
+      (_index >= 0 && _index < _queue.length) ? _queue[_index] : null;
   bool get isPlaying => _playing;
   bool get hasQueue => _queue.isNotEmpty;
   bool get shuffle => _shuffle;
   RepeatMode get repeat => _repeat;
-  Duration get duration => _duration > Duration.zero ? _duration : (current?.duration ?? Duration.zero);
+  Duration get duration => _duration > Duration.zero
+      ? _duration
+      : (current?.duration ?? Duration.zero);
   String? get error => _error;
   double get volume => _volume;
   Duration get crossfade => _crossfade;
@@ -96,22 +104,44 @@ class PlayerService extends ChangeNotifier {
   }
 
   Future<void> toggle() async {
-    if (current == null) return;
+    if (current == null || _loading) return;
     if (_playing) {
-      _playing = false;
-      notifyListeners();
-      await _bridge.pause();
+      await pause();
       return;
     }
-    if (duration > Duration.zero && position.value >= duration - const Duration(seconds: 1)) {
-      await _bridge.seek(Duration.zero);
-      position.value = Duration.zero;
+    if (_ticker == null || _error != null) {
+      await _load(_index);
+      return;
     }
-    _playing = true;
+    final token = ++_generation;
+    try {
+      if (duration > Duration.zero &&
+          position.value >= duration - const Duration(milliseconds: 100)) {
+        await _bridge.seek(Duration.zero);
+        if (token != _generation) return;
+        position.value = Duration.zero;
+      }
+      _applyFade(force: true);
+      await _bridge.resume();
+      if (token != _generation) return;
+      _playing = true;
+      notifyListeners();
+    } on PlatformException catch (e) {
+      if (token == _generation) _failed(e.message ?? e.code);
+    } on MissingPluginException {
+      if (token == _generation) {
+        _failed('Playback is not available on this device.');
+      }
+    }
+  }
+
+  Future<void> pause() async {
+    if (!_playing && !_loading) return;
+    ++_generation;
+    _loading = false;
+    _playing = false;
     notifyListeners();
-    await _bridge.resume();
-    _appliedVolume = -1;
-    _applyFade(force: true);
+    await _bridge.pause();
   }
 
   Future<void> next() => _advance(auto: false);
@@ -146,8 +176,9 @@ class PlayerService extends ChangeNotifier {
     _applyFade(force: true);
   }
 
-  Future<void> seekFraction(double fraction) =>
-      seek(Duration(milliseconds: (duration.inMilliseconds * fraction.clamp(0.0, 1.0)).round()));
+  Future<void> seekFraction(double fraction) => seek(Duration(
+      milliseconds:
+          (duration.inMilliseconds * fraction.clamp(0.0, 1.0)).round()));
 
   void toggleShuffle() {
     _shuffle = !_shuffle;
@@ -165,6 +196,8 @@ class PlayerService extends ChangeNotifier {
   }
 
   Future<void> stop() async {
+    ++_generation;
+    _loading = false;
     _ticker?.cancel();
     _ticker = null;
     _playing = false;
@@ -182,7 +215,8 @@ class PlayerService extends ChangeNotifier {
 
   /// Inserts [track] directly after the current one.
   void playNext(Track track) {
-    final at = _index < 0 ? _queue.length : (_index + 1).clamp(0, _queue.length);
+    final at =
+        _index < 0 ? _queue.length : (_index + 1).clamp(0, _queue.length);
     _queue.insert(at, track);
     _keys.insert(at, _nextKey++);
     notifyListeners();
@@ -237,6 +271,8 @@ class PlayerService extends ChangeNotifier {
     _keys.clear();
     _history.clear();
     _index = -1;
+    ++_generation;
+    _loading = false;
     _ticker?.cancel();
     _ticker = null;
     _playing = false;
@@ -271,27 +307,49 @@ class PlayerService extends ChangeNotifier {
     _bridge.setVolume(target);
   }
 
+  void _failed(String reason) {
+    _ticker?.cancel();
+    _ticker = null;
+    _playing = false;
+    _loading = false;
+    _error = reason;
+    notifyListeners();
+  }
+
   Future<void> _load(int index) async {
     if (index < 0 || index >= _queue.length) return;
+    final token = ++_generation;
+    _ticker?.cancel();
+    _ticker = null;
     final track = _queue[index];
     _index = index;
     _error = null;
-    _playing = true;
+    _playing = false;
+    _loading = true;
     _duration = track.duration;
     position.value = Duration.zero;
     notifyListeners();
-
-    final ok = await _bridge.play(track.uri, id: track.id);
-    if (!ok) {
-      _playing = false;
-      _error = 'Could not open "${track.title}".';
-      notifyListeners();
-      return;
-    }
-    _startTicker();
-    _appliedVolume = -1;
+    // The previous track may have ended at zero volume.
     _applyFade(force: true);
-    notifyListeners();
+    try {
+      final ok = await _bridge.play(track.uri, id: track.id);
+      if (token != _generation) return;
+      _loading = false;
+      if (!ok) {
+        _failed('Could not play "${track.title}". Check the file in Files.');
+        return;
+      }
+      _playing = true;
+      _startTicker();
+      _applyFade(force: true);
+      notifyListeners();
+    } on PlatformException catch (error) {
+      if (token == _generation) _failed(error.message ?? error.code);
+    } on MissingPluginException {
+      if (token == _generation) {
+        _failed('Playback is not available on this device.');
+      }
+    }
   }
 
   void _startTicker() {
@@ -302,9 +360,14 @@ class PlayerService extends ChangeNotifier {
   Future<void> _sync() async {
     if (_ticking || _index < 0) return;
     _ticking = true;
+    final token = _generation;
     try {
       final state = await _bridge.state();
-      if (state == null) return;
+      if (token != _generation || state == null) return;
+      if (state.error != null) {
+        _failed(state.error!);
+        return;
+      }
       if (state.duration > Duration.zero && state.duration != _duration) {
         _duration = state.duration;
       }
@@ -326,11 +389,7 @@ class PlayerService extends ChangeNotifier {
 
   Future<void> _onCompleted() async {
     if (_repeat == RepeatMode.one) {
-      position.value = Duration.zero;
-      await _bridge.seek(Duration.zero);
-      await _bridge.resume();
-      _playing = true;
-      notifyListeners();
+      await _load(_index);
       return;
     }
     await _advance(auto: true);
@@ -364,6 +423,8 @@ class PlayerService extends ChangeNotifier {
     }
 
     // End of queue with repeat off: stop cleanly and keep the last track visible.
+    ++_generation;
+    _loading = false;
     _ticker?.cancel();
     _ticker = null;
     _playing = false;
@@ -374,6 +435,7 @@ class PlayerService extends ChangeNotifier {
 
   @override
   void dispose() {
+    ++_generation;
     _ticker?.cancel();
     position.dispose();
     super.dispose();

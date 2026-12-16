@@ -1,4 +1,4 @@
-# Liquid Glass Player 1.1
+# Liquid Glass Player 1.2
 
 Android va iPhone uchun Flutter musiqa pleyeri. Qurilmadagi audio, navbat,
 sinxron matnlar, albom muqovalari va ekvalayzer bilan ishlaydi.
@@ -8,11 +8,16 @@ sinxron matnlar, albom muqovalari va ekvalayzer bilan ishlaydi.
 - **Home** qurilmadan topilgan qo‘shiqlarni ko‘rsatadi. Qo‘shiqni bosib
   ijroni boshlang. Pastdagi mini-pleyerni ochib, trek, matn, navbat yoki
   ekvalayzerni boshqaring.
-- **YouTube** orqali qo‘shiq izlang yoki video va pleylist havolasini
-  kiriting. Havoladagi vaqt, pleylist va tartib raqami saqlanadi. Hisob
-  belgisi shaxsiy kutubxona, pleylistlar va yoqtirilgan videolarni ochadi.
-  Kirish va ijroni YouTube ilovasi yoki brauzer boshqaradi. YouTube
-  ochilganda mahalliy ijro pauzaga o‘tadi. Navbat saqlanadi.
+- **YouTube** bo‘limida iPhone’da Sign in with Google va Create Google
+  account tugmalari rasmiy sahifalarni ilova ichidagi Safari oynasida ochadi.
+  Bu hisob YouTube saytida ishlaydi. Liquid Glass parolni yoki Google
+  profilini o‘qimaydi.
+- **Paste & play** nusxalangan video yoki pleylistni ochadi. Havoladagi
+  pleylist, tartib raqami va vaqt saqlanadi. Ochiq videolar uchun YouTube
+  IFrame pleyeri ishlatiladi. Maxfiy yoki joylashtirish cheklangan videolar
+  uchun YouTube site tugmasini tanlang. Ijro boshlanishi uchun ba’zan
+  videodagi Play tugmasini bosish kerak. Android havolalarni YouTube
+  ilovasida yoki brauzerda ochadi.
 - **Library** ichida so‘nggi qidiruvlar, olti shisha sozlamasi, Reset,
   Copy CSS, sozlamalar va albomlar mavjud. Qidiruv tarixi, navbat va
   sozlamalar joriy sessiya davomida saqlanadi.
@@ -22,7 +27,9 @@ sinxron matnlar, albom muqovalari va ekvalayzer bilan ishlaydi.
 iPhone’da Files → On My iPhone → Liquid Glass papkasi va uning ichki
 papkalari skanerlanadi. Boshqa papkadan tanlangan treklar ilovaning
 ImportedAudio papkasiga ko‘chiriladi. Apple Music kutubxonasi o‘qilmaydi.
-Ijro uchun AVAudioEngine va o‘n diapazonli AVAudioUnitEQ ishlatiladi.
+Odatda AVAudioPlayer ishlatiladi. EQ yoqilganida va diapazonlar
+o‘zgartirilganda AVAudioEngine va o‘n diapazonli AVAudioUnitEQ ishlaydi.
+Ijro xatosi va qayta urinish tugmasi ilovada ko‘rinadi.
 
 Android’da media ruxsati berilganda MediaStore skanerlanadi. Add music
 from device tugmasi tizim fayl tanlash oynasini ochadi. Tanlangan fayllar
@@ -53,8 +60,7 @@ Standart build YouTube so‘rovini YouTube’ning o‘ziga uzatadi. Ilova ichida
 haqiqiy qidiruv natijalarini chiqarish uchun yig‘ish buyrug‘iga
 `--dart-define=YOUTUBE_API_KEY=$YOUTUBE_API_KEY` qo‘shing. Bu kalit
 binar ichida bo‘ladi. Tegishli ilova va YouTube Data API uchun cheklangan
-kalitdan foydalaning. Shaxsiy pleylistlar va ijro har ikkala rejimda
-YouTube’da ochiladi.
+kalitdan foydalaning. Shaxsiy pleylistlar YouTube saytida ochiladi.
 
 ## Tuzilma
 

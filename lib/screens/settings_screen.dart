@@ -9,7 +9,6 @@ import '../widgets/page_scaffold.dart';
 import 'connect_youtube_screen.dart';
 import 'equalizer_screen.dart';
 import 'youtube_tab.dart';
-import '../services/accounts_service.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -102,9 +101,9 @@ class SettingsScreen extends StatelessWidget {
                   ),
                   SettingRow(
                     title: 'Your YouTube account',
-                    subtitle: 'Sign in or switch accounts in YouTube.',
+                    subtitle: 'Sign in, register or view your playlists.',
                     icon: Icons.account_circle_outlined,
-                    onTap: () => launchYouTube(context, YouTubeLinks.library),
+                    onTap: () => showYouTubeAccount(context),
                   ),
                   if (accounts.recentSearches.isNotEmpty)
                     SettingRow(
@@ -147,14 +146,14 @@ class SettingsScreen extends StatelessWidget {
               const SectionLabel('About'),
               SettingsGroup(
                 children: [
-                  const SettingRow(title: 'Liquid Glass', value: '1.1.0'),
+                  const SettingRow(title: 'Liquid Glass', value: '1.2.0'),
                   SettingRow(
                     title: 'Open source licenses',
                     chevron: true,
                     onTap: () => showLicensePage(
                       context: context,
                       applicationName: 'Liquid Glass',
-                      applicationVersion: '1.1.0',
+                      applicationVersion: '1.2.0',
                     ),
                   ),
                 ],

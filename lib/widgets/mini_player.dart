@@ -57,11 +57,18 @@ class MiniPlayer extends StatelessWidget {
                             style:
                                 T.title.copyWith(fontSize: 15, height: 1.16)),
                         const SizedBox(height: 2),
-                        Text(track.artist,
+                        Text(
+                            player.error == null
+                                ? track.artist
+                                : 'Playback failed · Tap Play to retry',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: T.caption.copyWith(
-                                fontSize: 13, height: 1.1, color: Pal.inkSoft)),
+                                fontSize: 13,
+                                height: 1.1,
+                                color: player.error == null
+                                    ? Pal.inkSoft
+                                    : Pal.amber)),
                       ],
                     ),
                   ),

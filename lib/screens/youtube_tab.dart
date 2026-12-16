@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../app_scope.dart';
 import '../services/youtube_search.dart';
@@ -10,33 +11,39 @@ import '../theme/palette.dart';
 import '../widgets/common.dart';
 import '../widgets/glass.dart';
 
-/// A handoff pauses local audio without discarding the listener's queue.
-Future<void> launchYouTube(BuildContext context, Uri url) async {
+Future<void> launchYouTube(BuildContext context, Uri url,
+    {bool website = false}) async {
   final scope = AppScope.read(context);
-  final ok = await scope.accounts.open(url);
-  if (!context.mounted) return;
+  final ok = await scope.accounts.open(url, website: website);
   if (ok) {
-    if (scope.player.isPlaying) await scope.player.toggle();
+    if (context.mounted) await scope.player.pause();
     return;
   }
+  if (!context.mounted) return;
   ScaffoldMessenger.of(context)
     ..hideCurrentSnackBar()
     ..showSnackBar(const SnackBar(
-      content:
-          Text('Could not open YouTube. Check your browser or YouTube app.'),
+      content: Text('Could not open YouTube. Please try again.'),
     ));
 }
 
-Future<void> _showAccount(BuildContext context) async {
+Future<void> showYouTubeAccount(BuildContext context) async {
   final target = await showGlassSheet<Uri>(
     context,
     title: 'Your YouTube',
-    subtitle: 'Sign in or switch accounts in YouTube to see your library.',
+    subtitle:
+        'Google manages your account. Use the YouTube site for private playlists.',
     children: [
       for (final entry in [
+        (Icons.login_rounded, 'Sign in with Google', YouTubeLinks.signIn),
+        (
+          Icons.person_add_alt_rounded,
+          'Create Google account',
+          YouTubeLinks.register
+        ),
         (
           Icons.account_circle_outlined,
-          'Account & sign-in',
+          'My YouTube library',
           YouTubeLinks.library
         ),
         (Icons.playlist_play_rounded, 'Your playlists', YouTubeLinks.playlists),
@@ -45,12 +52,14 @@ Future<void> _showAccount(BuildContext context) async {
         SettingRow(
           title: entry.$2,
           icon: entry.$1,
-          trailing: const Icon(Icons.north_east_rounded, size: 16),
+          chevron: true,
           onTap: () => Navigator.of(context).pop(entry.$3),
         ),
     ],
   );
-  if (target != null && context.mounted) await launchYouTube(context, target);
+  if (target != null && context.mounted) {
+    await launchYouTube(context, target, website: true);
+  }
 }
 
 class YouTubeTab extends StatefulWidget {
@@ -98,6 +107,41 @@ class _YouTubeTabState extends State<YouTubeTab> {
     _search.dispose();
     _focus.dispose();
     super.dispose();
+  }
+
+  Future<void> _paste() async {
+    String? text;
+    try {
+      text = (await Clipboard.getData(Clipboard.kTextPlain))?.text?.trim();
+    } on PlatformException {
+      text = null;
+    }
+    if (!mounted) return;
+    if (text != null && text.isNotEmpty) {
+      try {
+        final link = YouTubeLinks.parse(text);
+        if (link != null) {
+          _search.text = text;
+          await _runSearch(text);
+          return;
+        }
+      } on FormatException {
+        // Never search for arbitrary clipboard contents.
+      }
+    }
+    if (mounted) {
+      _edit(_search.text);
+      setState(() => _linkError =
+          'Copy a YouTube link first, or paste it in the field above.');
+    }
+  }
+
+  Uri? get _media {
+    try {
+      return YouTubeLinks.parse(_query);
+    } on FormatException {
+      return null;
+    }
   }
 
   int _request = 0;
@@ -150,6 +194,7 @@ class _YouTubeTabState extends State<YouTubeTab> {
 
   @override
   Widget build(BuildContext context) {
+    final media = _media;
     final body = ListView(
       padding: EdgeInsets.fromLTRB(20, 2, 20, widget.bottomInset + 24),
       children: [
@@ -160,7 +205,26 @@ class _YouTubeTabState extends State<YouTubeTab> {
           onChanged: _edit,
         ),
         const SizedBox(height: 8),
-        if (_linkError != null)
+        if (media != null)
+          SettingsGroup(children: [
+            SettingRow(
+              title: media.queryParameters.containsKey('list')
+                  ? 'Play playlist'
+                  : 'Play video',
+              subtitle: media.queryParameters['index'] == null
+                  ? 'YouTube'
+                  : 'Start at track ${media.queryParameters['index']}',
+              icon: Icons.play_circle_fill_rounded,
+              onTap: () => _runSearch(_search.text),
+            ),
+            SettingRow(
+              title: 'Play on the YouTube site',
+              subtitle: 'For private videos and playlists',
+              icon: Icons.account_circle_outlined,
+              onTap: () => launchYouTube(context, media, website: true),
+            ),
+          ])
+        else if (_linkError != null)
           Padding(
             padding: const EdgeInsets.all(8),
             child: Text(_linkError!, style: T.body),
@@ -187,6 +251,7 @@ class _YouTubeTabState extends State<YouTubeTab> {
           ..._resultRows()
         else
           _EmptyState(
+            onPaste: _paste,
             onSubmit: () => _runSearch(_search.text),
             query: _query,
             submitted: _submitted,
@@ -212,7 +277,7 @@ class _YouTubeTabState extends State<YouTubeTab> {
                     icon: Icons.account_circle_outlined,
                     size: 44,
                     iconSize: 23,
-                    onTap: () => _showAccount(context),
+                    onTap: () => showYouTubeAccount(context),
                   ),
                 ),
               ],
@@ -311,12 +376,14 @@ class _SearchBar extends StatelessWidget {
 class _EmptyState extends StatelessWidget {
   const _EmptyState({
     required this.onSubmit,
+    required this.onPaste,
     required this.query,
     required this.submitted,
     required this.onOpen,
   });
 
   final VoidCallback onSubmit;
+  final VoidCallback onPaste;
   final String query;
   final bool submitted;
   final VoidCallback onOpen;
@@ -325,7 +392,7 @@ class _EmptyState extends StatelessWidget {
   Widget build(BuildContext context) {
     final empty = query.trim().isEmpty;
     return Padding(
-      padding: const EdgeInsets.only(top: 92),
+      padding: const EdgeInsets.only(top: 32),
       child: Column(
         children: [
           Text(submitted ? 'No videos found' : 'Search YouTube',
@@ -343,19 +410,35 @@ class _EmptyState extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 20),
+          if (empty)
+            SettingsGroup(children: [
+              SettingRow(
+                  title: 'Paste & play',
+                  icon: Icons.content_paste_go_rounded,
+                  subtitle: 'YouTube video or playlist',
+                  onTap: onPaste),
+              SettingRow(
+                  title: 'Sign in with Google',
+                  icon: Icons.login_rounded,
+                  onTap: () => launchYouTube(context, YouTubeLinks.signIn,
+                      website: true)),
+              SettingRow(
+                  title: 'Create Google account',
+                  icon: Icons.person_add_alt_rounded,
+                  onTap: () => launchYouTube(context, YouTubeLinks.register,
+                      website: true)),
+              SettingRow(
+                  title: 'Your playlists',
+                  icon: Icons.playlist_play_rounded,
+                  onTap: () => launchYouTube(context, YouTubeLinks.playlists,
+                      website: true)),
+            ]),
+          const SizedBox(height: 14),
           GlassChip(
-            label: empty || submitted ? 'Open YouTube' : 'Search or open link',
-            icon: Icons.north_east_rounded,
+            label: empty || submitted ? 'Open YouTube' : 'Search YouTube',
+            icon: Icons.play_circle_outline_rounded,
             onTap: submitted ? onOpen : onSubmit,
           ),
-          if (empty) ...[
-            const SizedBox(height: 8),
-            GlassChip(
-              label: 'Your playlists',
-              icon: Icons.playlist_play_rounded,
-              onTap: () => launchYouTube(context, YouTubeLinks.playlists),
-            ),
-          ],
         ],
       ),
     );

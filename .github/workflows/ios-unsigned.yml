@@ -51,3 +51,34 @@ jobs:
           name: Runner-unsigned-ipa
           path: build/ios/ipa/Runner-unsigned.ipa
           if-no-files-found: error
+
+  test-ios-audio:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.3"
+          channel: stable
+          cache: true
+      - name: Prepare iPhone simulator
+        run: |
+          set -euo pipefail
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json,sys
+          devices=json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for runtime in sorted(devices,reverse=True) if ".iOS-" in runtime for d in devices[runtime] if d["name"].startswith("iPhone") and d["isAvailable"]))')
+          echo "TEST_IPHONE=$device" >> "$GITHUB_ENV"
+          xcrun simctl boot "$device"
+          flutter pub get
+          flutter build ios --simulator --debug --config-only
+      - name: Play a local file and verify transport, EQ and YouTube routing
+        run: |
+          set -eo pipefail
+          xcrun simctl bootstatus "$TEST_IPHONE" -b
+          xcodebuild test -workspace ios/Runner.xcworkspace -scheme Runner \
+            -configuration Debug -destination "platform=iOS Simulator,id=$TEST_IPHONE" \
+            -parallel-testing-enabled NO -only-testing:RunnerTests \
+            -derivedDataPath "$RUNNER_TEMP/AudioTests" | tee "$RUNNER_TEMP/xcode.log" | \
+            grep -E 'Test (Case|Suite)|error:|failed|passed|TEST (SUCCEEDED|FAILED)|Executed .*tests'

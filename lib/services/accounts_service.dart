@@ -7,6 +7,9 @@ import 'bridge.dart';
 class YouTubeLinks {
   static const host = 'www.youtube.com';
   static final home = Uri.https(host, '/');
+  static final signIn = Uri.https(host, '/signin', {'next': '/feed/playlists'});
+  static final register = Uri.https('accounts.google.com', '/SignUp',
+      {'continue': 'https://www.youtube.com/'});
   static final library = Uri.https(host, '/feed/library');
   static final playlists = Uri.https(host, '/feed/playlists');
   static final liked = Uri.https(host, '/playlist', {'list': 'LL'});
@@ -24,7 +27,7 @@ class YouTubeLinks {
   /// Null is a search query. A malformed or unrelated link must never be
   /// forwarded to a platform app or submitted to the search endpoint.
   static Uri? parse(String input) {
-    final text = input.trim();
+    final text = input.trim().replaceAll('&amp;', '&');
     if (!_link.hasMatch(text)) return null;
     const error = FormatException('Paste a YouTube video or playlist link.');
     final url = Uri.tryParse(text.contains('://') ? text : 'https://$text');
@@ -50,7 +53,12 @@ class YouTubeLinks {
       id = parts.first;
     } else if (url.host != 'youtu.be') {
       if (parts.length == 1 && parts.first == 'playlist' && list != null) {
-        return Uri.https(host, '/playlist', {'list': list});
+        final index = args['index'];
+        return Uri.https(host, '/playlist', {
+          'list': list,
+          if (index != null && RegExp(r'^[1-9]\d{0,5}$').hasMatch(index))
+            'index': index,
+        });
       }
       if (parts.length == 1 && parts.first == 'watch') {
         id = args['v'];
@@ -89,13 +97,15 @@ class AccountsService extends ChangeNotifier {
 
   List<String> get recentSearches => List.unmodifiable(_recentSearches);
 
-  Future<bool> open(Uri uri) async {
-    if (_busy || uri.scheme != 'https' || uri.authority != YouTubeLinks.host) {
+  Future<bool> open(Uri uri, {bool website = false}) async {
+    if (_busy ||
+        uri.scheme != 'https' ||
+        (uri.authority != YouTubeLinks.host && uri != YouTubeLinks.register)) {
       return false;
     }
     _busy = true;
     try {
-      return await _bridge.openYouTube(uri.toString());
+      return await _bridge.openYouTube(uri.toString(), website: website);
     } finally {
       _busy = false;
     }

@@ -57,7 +57,7 @@ class TrackTile extends StatelessWidget {
                     Positioned.fill(
                       child: ArtImage(
                         artPath: track.artPath,
-                        seed: track.album,
+                        seed: track.id,
                         cacheWidthPx: 140,
                         borderRadius: BorderRadius.circular(13),
                       ),

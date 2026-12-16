@@ -20,6 +20,10 @@ void main() {
   bool openResult = true;
   final urls = <Uri>[];
   bool playing = false;
+  bool decodeFails = false;
+  bool finished = false;
+  final pages = <bool>[];
+  final levels = <double>[];
 
   const songs = <Map<String, Object?>>[
     {
@@ -57,6 +61,9 @@ void main() {
   setUp(() {
     calls.clear();
     urls.clear();
+    levels.clear();
+    pages.clear();
+    decodeFails = finished = false;
     permitted = openResult = true;
     playing = false;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -66,7 +73,11 @@ void main() {
         case 'hasMediaPermission':
         case 'requestMediaPermission':
           return permitted;
+        case 'setVolume':
+          levels.add(call.arguments as double);
+          return null;
         case 'openYouTube':
+          pages.add((call.arguments as Map)['website'] == true);
           urls.add(Uri.parse((call.arguments as Map)['url'] as String));
           return openResult;
         case 'pause':
@@ -79,6 +90,10 @@ void main() {
         case 'scanSongs':
           return songs;
         case 'play':
+          if (decodeFails) {
+            throw PlatformException(
+                code: 'audio_play', message: 'Audio decoder failed');
+          }
           playing = true;
           return true;
         case 'state':
@@ -86,7 +101,7 @@ void main() {
             'playing': playing,
             'positionMs': 42000,
             'durationMs': 185000,
-            'completed': false,
+            'completed': finished,
           };
         case 'eqInfo':
           return <String, Object?>{'available': false};
@@ -263,5 +278,70 @@ void main() {
     expect(turns(), paused);
     await tester.pumpWidget(const SizedBox.shrink());
     await settle(tester, 4);
+  });
+
+  testWidgets(
+      'failure is visible, retry loads the file and a finished queue can restart',
+      (tester) async {
+    await tester.pumpWidget(const LiquidPlayerApp());
+    await settle(tester);
+    decodeFails = true;
+    await tester.tap(find.text('Alpha Bright'));
+    await settle(tester);
+    expect(find.text('Audio decoder failed'), findsOneWidget);
+    expect(find.textContaining('Playback failed'), findsOneWidget);
+    decodeFails = false;
+    await tester.tap(find.text('Retry'));
+    await settle(tester);
+    expect(playing, isTrue);
+    expect(levels.first, closeTo(.85, .001));
+    expect(find.textContaining('Playback failed'), findsNothing);
+    await tester.tap(find.text('Gamma Red'));
+    await settle(tester);
+    finished = true;
+    await settle(tester);
+    finished = false;
+    expect(calls, contains('stop'));
+    final count = calls.where((c) => c == 'play').length;
+    await tester.tap(find.byType(PlayGlyph));
+    await settle(tester);
+    expect(calls.where((c) => c == 'play').length, count + 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'Google pages use the signed-in browser and public links use the player',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(const LiquidPlayerApp());
+    await settle(tester);
+    await tester.tap(find.byKey(const ValueKey('tab-1')));
+    await settle(tester);
+    for (final label in [
+      'Sign in with Google',
+      'Create Google account',
+      'Your playlists'
+    ]) {
+      await tester.tap(find.text(label));
+      await settle(tester);
+    }
+    expect(urls.map((u) => u.toString()), [
+      'https://www.youtube.com/signin?next=%2Ffeed%2Fplaylists',
+      'https://accounts.google.com/SignUp?continue=https%3A%2F%2Fwww.youtube.com%2F',
+      'https://www.youtube.com/feed/playlists',
+    ]);
+    await tester.enterText(find.byType(TextField),
+        'https://www.youtube.com/playlist?list=PL1234567&index=3');
+    await settle(tester);
+    await tester.tap(find.text('Play playlist'));
+    await settle(tester);
+    expect(urls.last.queryParameters, {'list': 'PL1234567', 'index': '3'});
+    await tester.tap(find.text('Play on the YouTube site'));
+    await settle(tester);
+    expect(pages, [true, true, true, false, true]);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 }

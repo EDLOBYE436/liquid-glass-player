@@ -16,12 +16,14 @@ class PlaybackState {
     required this.position,
     required this.duration,
     required this.completed,
+    this.error,
   });
 
   final bool playing;
   final Duration position;
   final Duration duration;
   final bool completed;
+  final String? error;
 }
 
 /// Thin, failure-tolerant wrapper around the native audio player.
@@ -40,15 +42,16 @@ class PlaybackBridge {
         'id': id,
       });
       return ok ?? false;
-    } on PlatformException {
-      return false;
     } on MissingPluginException {
       return false;
     }
   }
 
   Future<void> pause() => _fire('pause');
-  Future<void> resume() => _fire('resume');
+  Future<void> resume() async {
+    await kMusicChannel.invokeMethod<Object?>('resume');
+  }
+
   Future<void> stop() => _fire('stop');
 
   Future<void> seek(Duration position) =>
@@ -78,10 +81,10 @@ class PlaybackBridge {
           'setEq', <String, Object?>{'enabled': enabled, 'levels': millibels});
 
   /// A successful handoff says nothing about the user's Google account.
-  Future<bool> openYouTube(String url) async {
+  Future<bool> openYouTube(String url, {bool website = false}) async {
     try {
-      final ok = await kMusicChannel
-          .invokeMethod<bool>('openYouTube', <String, Object?>{'url': url});
+      final ok = await kMusicChannel.invokeMethod<bool>(
+          'openYouTube', <String, Object?>{'url': url, 'website': website});
       return ok ?? false;
     } on PlatformException {
       return false;
@@ -101,6 +104,7 @@ class PlaybackBridge {
         duration:
             Duration(milliseconds: (map['durationMs'] as num?)?.toInt() ?? 0),
         completed: map['completed'] == true,
+        error: map['error'] as String?,
       );
     } on PlatformException {
       return null;
