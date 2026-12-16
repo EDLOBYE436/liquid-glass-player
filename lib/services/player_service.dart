@@ -66,6 +66,8 @@ class PlayerService extends ChangeNotifier {
   bool get online => current?.isYouTube == true;
   int videoSerial = 0;
   VoidCallback? requestPlayer;
+  ValueChanged<String>? reportSkip;
+  final Set<int> _unavailable = {};
   bool playerOpen = false;
   MethodChannel? _video;
   bool _autoplay = false;
@@ -197,6 +199,25 @@ class PlayerService extends ChangeNotifier {
     }
     final error = state['error'];
     if (error is String && error.isNotEmpty) {
+      final code = state['errorCode'];
+      if (const {5, 100, 101, 150}.contains(code) &&
+          _repeat != RepeatMode.one) {
+        _unavailable.add(_keys[_index]);
+        final order = [
+          for (int step = 1; step < _queue.length; step++)
+            if (_index + step < _queue.length ||
+                _repeat == RepeatMode.all ||
+                _shuffle)
+              (_index + step) % _queue.length
+        ]..removeWhere((i) => _unavailable.contains(_keys[i]));
+        if (order.isNotEmpty) {
+          if (_shuffle) order.shuffle(_random);
+          final name = current!.title;
+          reportSkip?.call('Skipped "$name" (YouTube $code).');
+          await _load(order.first);
+          return;
+        }
+      }
       _failed(error);
       return;
     }
@@ -273,6 +294,7 @@ class PlayerService extends ChangeNotifier {
       ..clear()
       ..addAll(tracks.map((_) => _nextKey++));
     _history.clear();
+    _unavailable.clear();
     await _load(safeIndex);
   }
 
@@ -632,6 +654,7 @@ class PlayerService extends ChangeNotifier {
   }
 
   Future<void> _onCompleted() async {
+    _unavailable.clear();
     if (_repeat == RepeatMode.one) {
       await _load(_index);
       return;

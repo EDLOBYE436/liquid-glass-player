@@ -11,7 +11,7 @@ on:
 
 jobs:
   build-ios:
-    runs-on: macos-15-intel
+    runs-on: macos-26
     timeout-minutes: 45
     steps:
       - name: Checkout
@@ -53,7 +53,7 @@ jobs:
           if-no-files-found: error
 
   test-ios-audio:
-    runs-on: macos-15-intel
+    runs-on: macos-26
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -73,7 +73,7 @@ jobs:
           xcrun simctl boot "$device"
           flutter pub get
           flutter build ios --simulator --debug --config-only
-      - name: Play a local file and verify transport, EQ and YouTube routing
+      - name: Verify the native queue, EQ and inline player on iPhone
         run: |
           set -eo pipefail
           xcrun simctl bootstatus "$TEST_IPHONE" -b

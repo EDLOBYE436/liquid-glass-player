@@ -180,4 +180,28 @@ void main() {
     restored.dispose();
     library.dispose();
   });
+
+  testWidgets(
+      'unavailable videos skip once per slot, including with repeat all',
+      (t) async {
+    final skips = <String>[];
+    player.reportSkip = skips.add;
+    await player.playTracks([video]);
+    player.attachVideo(20, player.videoSerial);
+    await tick(t);
+    player.cycleRepeat();
+    state = {'error': 'YouTube 5', 'errorCode': 5};
+    for (final expected in [2, 0]) {
+      await tick(t);
+      expect(player.index, expected);
+      player.attachVideo(20, player.videoSerial);
+    }
+    await tick(t);
+    expect(skips.length, 2);
+    expect(player.isPlaying, isFalse);
+    expect(player.error, 'YouTube 5');
+    await tick(t);
+    expect(skips.length, 2);
+    player.dispose();
+  });
 }

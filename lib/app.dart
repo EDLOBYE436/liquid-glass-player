@@ -43,6 +43,11 @@ class _LiquidPlayerAppState extends State<LiquidPlayerApp> {
     super.initState();
     _library = MusicLibrary();
     _player = PlayerService();
+    _player.reportSkip = (message) {
+      _messenger.currentState
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(message)));
+    };
     _player.requestPlayer = () {
       if (!_player.playerOpen &&
           mounted &&

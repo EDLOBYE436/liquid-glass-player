@@ -15,7 +15,23 @@ const source=__SOURCE__;
 const valid=id=>typeof id==='string' && /^[a-zA-Z0-9_-]{11}$/.test(id);
 let player, ready=false, resolved=false, error='', ended=false, started=false;
 let pending=source.autoplay, seek=source.start, catalog=null, index=0;
-let names={};
+let names={}, current=null, retryUsed=false, retryTimer=null, errorCode=0;
+function handleError({data}) {
+  if (retryTimer) return;
+  if (data===5 && current && pending && !retryUsed && !document.hidden) {
+    retryUsed=true;
+    const at=Math.max(0,(player.getCurrentTime()||seek)-0.4);
+    retryTimer=setTimeout(()=>{
+      retryTimer=null;
+      if (pending && !document.hidden) {
+        player.loadVideoById({videoId:current,startSeconds:at});
+      }
+    },1000);
+    return;
+  }
+  errorCode=data;
+  error='YouTube '+data+' · Try another track or open YouTube.';
+}
 const requested=new Set();
 function describe(ids) {
   for(const id of ids) {
@@ -29,7 +45,7 @@ function describe(ids) {
   }
 }
 function select(id) {
-  resolved=true;
+  resolved=true; current=id;
   describe([id,...(catalog||[]).slice(index,index+5)]);
   if (catalog) {
     const more=catalog.slice(0,60);
@@ -63,11 +79,11 @@ function onYouTubeIframeAPIReady(){
     },
     onStateChange:({data})=>{
       if(!resolved) { resolveList();return; }
-      if(data===1) {started=true;ended=false;error='';}
+      if(data===1) {started=true;ended=false;error='';errorCode=0;pending=true;}
       if(data===0 && started) ended=true;
     },
     onAutoplayBlocked:()=>{pending=false;},
-    onError:({data})=>{error='YouTube '+data+' · Try another track or open YouTube.';}
+    onError:handleError
   }};
   if(source.list) {vars.listType='playlist';vars.list=source.list;}
   else config.videoId=source.video;
@@ -89,7 +105,7 @@ window.transport=(cmd,arg)=>{
       playing:!!active && player.getPlayerState()===1,completed:ended,
       positionMs:active?Math.round((player.getCurrentTime()||0)*1000):0,
       durationMs:active?Math.round((player.getDuration()||0)*1000):0,
-      catalog,index,names,error
+      catalog,index,names,error,errorCode
     };
     catalog=null;
     names={};
