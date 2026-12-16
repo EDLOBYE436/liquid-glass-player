@@ -1,0 +1,180 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:liquid_glass_player/app.dart';
+import 'package:liquid_glass_player/services/bridge.dart';
+import 'package:liquid_glass_player/services/youtube_library.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  String? storage;
+  bool allowSave = true;
+  final launches = <Map>[];
+  const video1 = 'https://youtu.be/M7lc1UVf-VE?si=omitted';
+  const video2 = 'https://www.youtube.com/shorts/dQw4w9WgXcQ';
+  const playlist =
+      'https://music.youtube.com/watch?v=M7lc1UVf-VE&list=PLabc123&index=6&si=omitted';
+  const canonical = 'https://www.youtube.com/playlist?list=PLabc123';
+
+  setUp(() {
+    storage = null;
+    allowSave = true;
+    launches.clear();
+    messenger.setMockMethodCallHandler(kMusicChannel, (call) async {
+      switch (call.method) {
+        case 'readYouTubeLibrary':
+          return storage;
+        case 'writeYouTubeLibrary':
+          if (!allowSave) return false;
+          storage = call.arguments as String;
+          return true;
+        case 'openYouTube':
+          launches.add(call.arguments as Map);
+          return true;
+        case 'hasMediaPermission':
+          return true;
+        case 'scanSongs':
+          return [];
+        default:
+          return null;
+      }
+    });
+    messenger.setMockMethodCallHandler(
+        const MethodChannel('com.worldis391/motion'), (call) async => null);
+  });
+  tearDown(() {
+    messenger.setMockMethodCallHandler(kMusicChannel, null);
+    messenger.setMockMethodCallHandler(
+        const MethodChannel('com.worldis391/motion'), null);
+    messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+  });
+
+  YouTubeLibrary store() => YouTubeLibrary(describe: (item) async => item);
+
+  test(
+      'deduplicates whole playlists, restores metadata, and validates persisted links',
+      () async {
+    final library = store();
+    final item = SavedYouTube.parse(playlist, name: 'Road trip');
+    expect(item.url.toString(), canonical);
+    expect(await library.add(item), SaveResult.added);
+    expect(
+        await library.add(SavedYouTube.parse(canonical)), SaveResult.duplicate);
+    expect(library.count, 1);
+    expect(storage, isNot(contains('omitted')));
+    expect(await library.update(item, newTitle: 'My mix'), isTrue);
+    final data = jsonDecode(storage!) as List;
+    data.add({'url': 'https://example.com/watch?v=M7lc1UVf-VE'});
+    storage = jsonEncode(data);
+    library.dispose();
+    final fresh = store();
+    await fresh.load();
+    expect(fresh.playlists.single.title, 'My mix');
+    expect(fresh.playlists.single.url.toString(), canonical);
+    expect(fresh.videos, isEmpty);
+    expect(await fresh.update(fresh.playlists.single), isTrue);
+    expect(storage, '[]');
+    fresh.dispose();
+  });
+  test(
+      'video order survives relaunch and failed writes leave the last saved set intact',
+      () async {
+    final first = store();
+    expect(await first.add(SavedYouTube.parse(video1)), SaveResult.added);
+    expect(await first.add(SavedYouTube.parse(video2)), SaveResult.added);
+    first.dispose();
+    final fresh = store();
+    await fresh.load();
+    expect(fresh.videos.map((e) => e.video), ['M7lc1UVf-VE', 'dQw4w9WgXcQ']);
+    expect(fresh.count, 1);
+    allowSave = false;
+    expect(await fresh.add(SavedYouTube.parse(playlist)), SaveResult.failed);
+    expect(await fresh.update(fresh.videos.first), isFalse);
+    expect(fresh.error, isNotNull);
+    expect(fresh.videos, hasLength(2));
+    expect(fresh.playlists, isEmpty);
+    fresh.dispose();
+  });
+  test('unsupported and broken links never enter the store', () {
+    for (final s in [
+      'hello',
+      'https://youtu.be/foo',
+      'https://www.youtube.com/playlist?list=ab%26x',
+      'https://youtube.com.example.org/watch?v=M7lc1UVf-VE'
+    ]) {
+      expect(() => SavedYouTube.parse(s), throwsFormatException);
+    }
+  });
+
+  Future<void> wait(WidgetTester t, [int frames = 9]) async {
+    for (var i = 0; i < frames; i++) {
+      await t.pump(const Duration(milliseconds: 120));
+    }
+  }
+
+  Future<void> tap(WidgetTester t, String name) async {
+    await t.tap(find.text(name).first);
+    await wait(t);
+  }
+
+  Future<void> boot(WidgetTester t) async {
+    t.view.physicalSize = const Size(390, 844);
+    t.view.devicePixelRatio = 1;
+    await t.pumpWidget(const LiquidPlayerApp());
+    await wait(t);
+  }
+
+  testWidgets(
+      'save from YouTube, relaunch, and play the whole playlist from Library',
+      (t) async {
+    await boot(t);
+    await tap(t, 'YouTube');
+    await t.enterText(find.byType(TextField), playlist);
+    await wait(t);
+    await tap(t, 'Save playlist');
+    expect(find.text('Playlist added.'), findsOneWidget);
+    expect(storage, contains(canonical));
+    expect(launches, isEmpty);
+    await t.pumpWidget(const SizedBox.shrink());
+    await wait(t, 3);
+    await boot(t);
+    await tap(t, 'Library');
+    await tap(t, 'YouTube playlists');
+    await tap(t, 'Play playlist');
+    expect(launches.single['url'], canonical);
+    expect(launches.single['website'], false);
+    await t.pumpWidget(const SizedBox.shrink());
+    await wait(t, 2);
+  });
+  testWidgets(
+      'Paste & add, Play all and starting at the second video pass an ordered queue',
+      (t) async {
+    String clipboard = video1;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.getData') return {'text': clipboard};
+      return null;
+    });
+    await boot(t);
+    await tap(t, 'Library');
+    await tap(t, 'YouTube playlists');
+    await tap(t, 'Paste & add');
+    expect(find.text('Added to Saved videos.'), findsOneWidget);
+    clipboard = video2;
+    await tap(t, 'Paste & add');
+    await tap(t, 'Paste & add');
+    expect(find.text('Already in your library.'), findsOneWidget);
+    await tap(t, 'Play all');
+    expect(launches.single['queue'], ['M7lc1UVf-VE', 'dQw4w9WgXcQ']);
+    expect(launches.single['url'], contains('M7lc1UVf-VE'));
+    await t.tap(find.text('Play video').last);
+    await wait(t);
+    expect(launches.last['url'], contains('dQw4w9WgXcQ'));
+    expect(launches.last['queue'], launches.first['queue']);
+    await t.pumpWidget(const SizedBox.shrink());
+    await wait(t, 2);
+  });
+}

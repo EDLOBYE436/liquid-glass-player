@@ -55,6 +55,7 @@ class _LiquidPlayerAppState extends State<LiquidPlayerApp> {
 
     // Permission gate first, then the scan. Both are async and notify the UI.
     _library.bootstrap();
+    _accounts.library.load();
     _effects.load();
   }
 

@@ -81,10 +81,15 @@ class PlaybackBridge {
           'setEq', <String, Object?>{'enabled': enabled, 'levels': millibels});
 
   /// A successful handoff says nothing about the user's Google account.
-  Future<bool> openYouTube(String url, {bool website = false}) async {
+  Future<bool> openYouTube(String url,
+      {bool website = false, List<String> queue = const []}) async {
     try {
       final ok = await kMusicChannel.invokeMethod<bool>(
-          'openYouTube', <String, Object?>{'url': url, 'website': website});
+          'openYouTube', <String, Object?>{
+        'url': url,
+        'website': website,
+        if (queue.isNotEmpty) 'queue': queue
+      });
       return ok ?? false;
     } on PlatformException {
       return false;

@@ -10,22 +10,7 @@ import '../widgets/controls.dart';
 import '../theme/palette.dart';
 import '../widgets/common.dart';
 import '../widgets/glass.dart';
-
-Future<void> launchYouTube(BuildContext context, Uri url,
-    {bool website = false}) async {
-  final scope = AppScope.read(context);
-  final ok = await scope.accounts.open(url, website: website);
-  if (ok) {
-    if (context.mounted) await scope.player.pause();
-    return;
-  }
-  if (!context.mounted) return;
-  ScaffoldMessenger.of(context)
-    ..hideCurrentSnackBar()
-    ..showSnackBar(const SnackBar(
-      content: Text('Could not open YouTube. Please try again.'),
-    ));
-}
+import 'youtube_library_screen.dart';
 
 Future<void> showYouTubeAccount(BuildContext context) async {
   final target = await showGlassSheet<Uri>(
@@ -216,6 +201,17 @@ class _YouTubeTabState extends State<YouTubeTab> {
                   : 'Start at track ${media.queryParameters['index']}',
               icon: Icons.play_circle_fill_rounded,
               onTap: () => _runSearch(_search.text),
+            ),
+            SettingRow(
+              title: media.queryParameters.containsKey('list')
+                  ? 'Save playlist'
+                  : 'Add to Saved videos',
+              icon: Icons.playlist_add_rounded,
+              onTap: () {
+                _focus.unfocus();
+                Navigator.of(context)
+                    .push(YouTubeLibraryScreen.route(add: media));
+              },
             ),
             SettingRow(
               title: 'Play on the YouTube site',
@@ -417,6 +413,11 @@ class _EmptyState extends StatelessWidget {
                   icon: Icons.content_paste_go_rounded,
                   subtitle: 'YouTube video or playlist',
                   onTap: onPaste),
+              SettingRow(
+                  title: 'Saved playlists',
+                  icon: Icons.library_music_outlined,
+                  onTap: () =>
+                      Navigator.of(context).push(YouTubeLibraryScreen.route())),
               SettingRow(
                   title: 'Sign in with Google',
                   icon: Icons.login_rounded,

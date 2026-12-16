@@ -77,6 +77,27 @@ final class RunnerTests: XCTestCase {
     XCTAssertEqual(try snapshot(bridge)["playing"] as? Bool, false)
   }
 
+  @MainActor
+  func testLibrarySurvivesAnotherBridgeAndLoadsAQueue() throws {
+    let defaults = UserDefaults.standard
+    let key = "liquid.youtube.library.v1"
+    let before = defaults.string(forKey: key)
+    defer { defaults.set(before, forKey: key) }
+    let raw = #"[{"url":"https://www.youtube.com/playlist?list=PLabc","title":"My songs"}]"#
+    XCTAssertEqual(invoke(MusicBridge(), "writeYouTubeLibrary", raw) as? Bool, true)
+    XCTAssertEqual(invoke(MusicBridge(), "readYouTubeLibrary") as? String, raw)
+    let url = try XCTUnwrap(YouTubeDestination.validate("https://www.youtube.com/watch?v=M7lc1UVf-VE"))
+    let queue = ["dQw4w9WgXcQ","M7lc1UVf-VE"]
+    let media = try XCTUnwrap(YouTubeMedia(url, queue: queue))
+    let html = try media.document(origin: "https://test.local")
+    XCTAssertTrue(html.contains("target.loadPlaylist(own,index,0)"))
+    XCTAssertTrue(html.contains("player.playVideoAt(i)"))
+    XCTAssertTrue(html.contains(queue[0]))
+    XCTAssertFalse(html.contains("__PLAYER_OPTIONS__"))
+    XCTAssertNil(YouTubeMedia(url, queue: ["</script>",queue[1]]))
+    XCTAssertNil(YouTubeMedia(url, queue: [queue[0]]))
+  }
+
   func testPlayerAndAccountDestinations() throws {
     let url = try XCTUnwrap(YouTubeDestination.validate(
       "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLabc&index=4&t=1m25s"))

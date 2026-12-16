@@ -119,6 +119,15 @@ final class MusicBridge: NSObject, UIDocumentPickerDelegate, AVAudioPlayerDelega
       scanSongs(result)
     case "importAudioFiles":
       importAudioFiles(result)
+    case "readYouTubeLibrary":
+      result(UserDefaults.standard.string(forKey: "liquid.youtube.library.v1"))
+    case "writeYouTubeLibrary":
+      guard let data = call.arguments as? String, data.utf8.count <= 2_000_000 else {
+        result(FlutterError(code: "save_library", message: "Cannot save this playlist library.", details: nil))
+        return
+      }
+      UserDefaults.standard.set(data, forKey: "liquid.youtube.library.v1")
+      result(true)
     case "openYouTube":
       let args = call.arguments as? [String: Any]
       guard let raw = args?["url"] as? String, let url = YouTubeDestination.validate(raw),
@@ -129,7 +138,7 @@ final class MusicBridge: NSObject, UIDocumentPickerDelegate, AVAudioPlayerDelega
         return
       }
       let screen: UIViewController
-      if let media = YouTubeMedia(url), media.playlist != "LL", media.playlist != "WL",
+      if let media = YouTubeMedia(url, queue: args?["queue"] as? [String] ?? []), media.playlist != "LL", media.playlist != "WL",
          args?["website"] as? Bool != true {
         let player = YouTubePlayerController(url: url, media: media)
         let nav = UINavigationController(rootViewController: player)
@@ -640,7 +649,9 @@ struct YouTubeMedia {
   let index: Int?
   let seconds: Int
 
-  init?(_ url: URL) {
+  let queue: [String]
+
+  init?(_ url: URL, queue: [String] = []) {
     guard url.host == "www.youtube.com", url.scheme == "https",
           url.path == "/watch" || url.path == "/playlist" else { return nil }
     let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
@@ -652,6 +663,12 @@ struct YouTubeMedia {
     video = value("v")
     playlist = value("list")
     guard video != nil || playlist != nil else { return nil }
+    if !queue.isEmpty {
+      guard let selected = video, playlist == nil, queue.contains(selected),
+            queue.allSatisfy({ $0.utf8.count == 11 && $0.range(of: "^[A-Za-z0-9_-]{11}$",
+              options: .regularExpression) != nil }) else { return nil }
+    }
+    self.queue = queue
     if let i = Int(value("index") ?? ""), (1...999999).contains(i) {
       index = i - 1
     } else {
@@ -680,64 +697,15 @@ struct YouTubeMedia {
     }
     var options: [String: Any] = ["width": "100%", "height": "100%", "playerVars": vars]
     if let id = video { options["videoId"] = id }
+    if !queue.isEmpty { options["queue"] = queue }
     let encoded = try JSONSerialization.data(withJSONObject: options)
     let config = String(decoding: encoded, as: UTF8.self)
-    return """
-    <!doctype html>
-    <html lang="en"><head>
-    <meta name="viewport" content="width=device-width,initial-scale=1">
-    <meta name="referrer" content="strict-origin-when-cross-origin">
-    <style>
-    *{box-sizing:border-box}body{margin:0;background:#130c27;color:white;font:16px -apple-system,sans-serif}
-    main{min-height:100vh;display:flex;flex-direction:column;justify-content:center;gap:16px}
-    #stage{width:100%;height:max(202px,min(56.25vw,100vh));background:#000}
-    iframe{display:block;border:none}nav{display:flex;align-items:center;justify-content:center;gap:12px}
-    button{color:white;font:inherit;background:#ffffff1c;border:1px solid #ffffff60;border-radius:28px;padding:12px 18px}
-    nav[hidden],p[hidden]{display:none}p{text-align:center;color:#ddd;margin:0 16px}
-    </style></head><body><main>
-    <div id="stage"><div id="player"></div></div>
-    <nav hidden><button id="prev">Previous</button><button id="next">Next</button></nav>
-    <p id="status" role="status">Loading YouTube…</p></main>
-    <script>
-    const config=\(config);
-    const note=document.querySelector('#status');
-    const nav=document.querySelector('nav');
-    let player,started=false;
-    function useSite(){location.href='liquid-player://site';}
-    const timer=setTimeout(()=>{if(!started)useSite()},14000);
-    function onYouTubeIframeAPIReady(){
-      config.events={
-        onReady:({target})=>{
-          started=true;clearTimeout(timer);note.hidden=true;
-          const opts=config.playerVars;
-          if(opts.list){
-            nav.hidden=false;
-            if(!config.videoId || opts.index!==undefined){
-              target.loadPlaylist({listType:'playlist',list:opts.list,index:opts.index||0,startSeconds:opts.start});
-              return;
-            }
-          }
-          target.playVideo();
-        },
-        onError:useSite,
-        onAutoplayBlocked:()=>{note.textContent='Tap Play in the video to start.';note.hidden=false;},
-        onStateChange:({target,data})=>{
-          if(data===1){
-            const queue=target.getPlaylist()||[],index=target.getPlaylistIndex();
-            nav.hidden=queue.length<2;
-            note.hidden=nav.hidden||index<0;
-            if(!note.hidden)note.textContent=(index+1)+' / '+queue.length;
-          }
-        }
-      };
-      player=new YT.Player('player',config);
-    }
-    document.querySelector('#prev').onclick=()=>player.previousVideo();
-    document.querySelector('#next').onclick=()=>player.nextVideo();
-    </script>
-    <script src="https://www.youtube.com/iframe_api" onerror="useSite()"></script>
-    </body></html>
-    """
+    let asset = "assets/youtube_player.html"
+    let key = FlutterDartProject.lookupKey(forAsset: asset)
+    let file = Bundle.main.url(forResource: key, withExtension: nil) ??
+      Bundle.main.bundleURL.appendingPathComponent("Frameworks/App.framework/flutter_assets/" + asset)
+    let template = try String(contentsOf: file, encoding: .utf8)
+    return template.replacingOccurrences(of: "__PLAYER_OPTIONS__", with: config)
   }
 }
 
@@ -757,7 +725,7 @@ final class YouTubePlayerController: UIViewController, WKNavigationDelegate {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    title = media.playlist == nil ? "YouTube" : "YouTube playlist"
+    title = !media.queue.isEmpty ? "Saved videos" : (media.playlist == nil ? "YouTube" : "YouTube playlist")
     view.backgroundColor = UIColor(red: 0.075, green: 0.047, blue: 0.15, alpha: 1)
     navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done,
       target: self, action: #selector(close))

@@ -5,6 +5,7 @@ import '../app_scope.dart';
 import '../models/track.dart';
 import '../screens/albums_tab.dart';
 import 'connect_youtube_screen.dart';
+import 'youtube_library_screen.dart';
 import '../screens/settings_screen.dart';
 import '../screens/track_list_screen.dart';
 import '../services/settings_service.dart';
@@ -59,8 +60,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final settings = scope.settings;
 
     return ListenableBuilder(
-      listenable: Listenable.merge(
-          <Listenable>[library, accounts, collections, player, settings]),
+      listenable: Listenable.merge(<Listenable>[
+        library,
+        accounts,
+        accounts.library,
+        collections,
+        player,
+        settings
+      ]),
       builder: (context, _) {
         final recents = collections.recents(library.tracks);
         final liked = collections.liked(library.tracks);
@@ -118,7 +125,23 @@ class _LibraryScreenState extends State<LibraryScreen> {
                       padding:
                           EdgeInsets.fromLTRB(20, 4, 20, widget.bottomInset),
                       children: [
+                        SettingsGroup(children: [
+                          SettingRow(
+                            title: 'YouTube playlists',
+                            icon: Icons.queue_music_rounded,
+                            subtitle: accounts.library.count == 0
+                                ? 'Add a playlist or video link'
+                                : 'Open saved playlists or add a link',
+                            value: accounts.library.count == 0
+                                ? null
+                                : accounts.library.count.toString(),
+                            chevron: true,
+                            onTap: () => Navigator.of(context)
+                                .push(YouTubeLibraryScreen.route()),
+                          ),
+                        ]),
                         if (accounts.recentSearches.isNotEmpty) ...[
+                          const SizedBox(height: 16),
                           const SectionLabel(
                             'Recent searches',
                             padding: EdgeInsets.fromLTRB(2, 0, 2, 10),

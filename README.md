@@ -1,4 +1,4 @@
-# Liquid Glass Player 1.2
+# Liquid Glass Player 1.3
 
 Android va iPhone uchun Flutter musiqa pleyeri. Qurilmadagi audio, navbat,
 sinxron matnlar, albom muqovalari va ekvalayzer bilan ishlaydi.
@@ -16,11 +16,29 @@ sinxron matnlar, albom muqovalari va ekvalayzer bilan ishlaydi.
   pleylist, tartib raqami va vaqt saqlanadi. Ochiq videolar uchun YouTube
   IFrame pleyeri ishlatiladi. Maxfiy yoki joylashtirish cheklangan videolar
   uchun YouTube site tugmasini tanlang. Ijro boshlanishi uchun ba’zan
-  videodagi Play tugmasini bosish kerak. Android havolalarni YouTube
-  ilovasida yoki brauzerda ochadi.
+  videodagi Play tugmasini bosish kerak. Android’da oddiy videolar YouTube ilovasida
+  yoki brauzerda ochiladi.
 - **Library** ichida so‘nggi qidiruvlar, olti shisha sozlamasi, Reset,
   Copy CSS, sozlamalar va albomlar mavjud. Qidiruv tarixi, navbat va
   sozlamalar joriy sessiya davomida saqlanadi.
+
+## YouTube pleylistini saqlash
+
+1. YouTube yoki YouTube Music ichida Share → Copy link tugmasini bosing.
+2. Liquid Glass ichida Library → YouTube playlists → Paste & add tugmasini bosing.
+   Havolani YouTube qidiruviga kiritib, Save playlist ni ham tanlash mumkin.
+3. Pleylist nomini bosib ijroni boshlang. Trekni tanlash uchun pleyer ostidagi
+   ro‘yxatdan foydalaning. Previous va Next tugmalari navbatni boshqaradi.
+
+Pleylist havolasidagi `list` identifikatori saqlanadi. Shu pleylistdagi boshqa
+video havolasi yangi nusxa yaratmaydi. Saqlangan pleylist boshidan ijro etiladi.
+Yakka video havolalari Saved videos ro‘yxatiga qo‘shiladi. Play all barcha
+saqlangan videolarni qo‘shilgan tartibda ijro etadi. Uch nuqtali menyudan
+nomni o‘zgartirish, YouTube’da ochish yoki ro‘yxatdan olib tashlash mumkin.
+
+Havolalar va nomlar telefonda saqlanadi. Ijro uchun internet kerak.
+YouTube ruxsat bergan treklargina ilova ichida ijro etiladi. Maxfiy
+pleylist uchun Open on YouTube orqali hisobingizga kiring.
 
 ## Musiqa fayllari
 
