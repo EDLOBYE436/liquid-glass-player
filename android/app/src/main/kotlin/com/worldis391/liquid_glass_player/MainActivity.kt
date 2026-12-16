@@ -9,7 +9,6 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.LinearLayout
-import org.json.JSONArray
 import org.json.JSONObject
 import android.content.ContentUris
 import android.content.Context
@@ -36,6 +35,10 @@ import android.util.Size
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
+import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.StandardMessageCodec
+import io.flutter.plugin.platform.PlatformView
+import io.flutter.plugin.platform.PlatformViewFactory
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileOutputStream
@@ -55,7 +58,6 @@ class MainActivity : FlutterActivity() {
 
     private var playlistDialog: Dialog? = null
     private var playlistWeb: WebView? = null
-    private var listening = false
     private val playlistPrefs by lazy { getSharedPreferences("youtube_library", MODE_PRIVATE) }
 
     private var pendingImport: MethodChannel.Result? = null
@@ -76,6 +78,11 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        flutterEngine.platformViewsController.registry.registerViewFactory(
+            "com.worldis391/inline", object : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
+                override fun create(context: Context, viewId: Int, args: Any?): PlatformView =
+                    InlineVideo(context, viewId, args, flutterEngine.dartExecutor.binaryMessenger)
+            })
         MusicEngine.attach(applicationContext)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
             .setMethodCallHandler { call, result ->
@@ -100,11 +107,9 @@ class MainActivity : FlutterActivity() {
                     "openYouTube" -> {
                         val args = call.arguments as? Map<*, *>
                         val url = args?.get("url") as? String ?: ""
-                        val queue = (args?.get("queue") as? List<*>)?.filterIsInstance<String>().orEmpty()
                         val uri = Uri.parse(url)
                         if (uri.path in setOf("/watch","/playlist")) {
-                            val web = args?.get("listening") == true || args?.get("website") == true
-                            result.success(runCatching { showPlaylist(url, queue, web) }.getOrDefault(false))
+                            result.success(runCatching { showWebsite(url) }.getOrDefault(false))
                         } else result.success(openYouTube(url))
                     }
                     "scanSongs" -> MusicEngine.scan { songs -> result.success(songs) }
@@ -135,140 +140,51 @@ class MainActivity : FlutterActivity() {
     }
 
     @android.annotation.SuppressLint("SetJavaScriptEnabled")
-    private fun showPlaylist(url: String, queue: List<String>, webMode: Boolean): Boolean {
+    private fun showWebsite(url: String): Boolean {
         val uri = Uri.parse(url)
         if (uri.scheme != "https" || uri.authority != "www.youtube.com" ||
             uri.path !in setOf("/playlist", "/watch")) return false
-        val list = uri.getQueryParameter("list")
-        val video = uri.getQueryParameter("v")
-        val validId = Regex("[a-zA-Z0-9_-]{11}")
-        if (video != null && !validId.matches(video)) return false
-        if (list != null) {
-            if (!Regex("[a-zA-Z0-9_-]{2,128}").matches(list)) return false
-        } else if (video == null || (queue.isNotEmpty() && !queue.contains(video)) || !queue.all { validId.matches(it) }) return false
-
-        val origin = "https://$packageName"
-        val vars = JSONObject().put("origin", origin).put("autoplay", 1)
-            .put("controls", 1).put("playsinline", 1)
-        if (list != null) {
-            vars.put("listType", "playlist").put("list", list)
-            uri.getQueryParameter("index")?.toIntOrNull()?.takeIf { it in 1..999999 }
-                ?.let { vars.put("index", it - 1) }
-            val stamp = uri.getQueryParameter("t")?.take(18).orEmpty()
-            val seconds = Regex("([0-9]+)([hms]?)").findAll(stamp).sumOf {
-                val n = it.groupValues[1].toLongOrNull()?.coerceAtMost(604800) ?: 0L
-                n * when (it.groupValues[2]) { "h" -> 3600; "m" -> 60; else -> 1 }
-            }
-            vars.put("start", seconds.coerceAtMost(604800))
-        }
-        val options = JSONObject().put("width","100%").put("height","100%").put("playerVars",vars)
-        if (video != null) options.put("videoId", video)
-        if (list == null) options.put("queue", JSONArray(queue))
-        val html = assets.open("flutter_assets/assets/youtube_player.html").bufferedReader().use {
-            it.readText().replace("__PLAYER_OPTIONS__", options.toString())
-        }
         playlistDialog?.dismiss()
-        listening = webMode || list == "LL" || list == "WL"
         val dialog = Dialog(this, android.R.style.Theme_Material_NoActionBar)
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.rgb(19, 12, 39))
-            if (Build.VERSION.SDK_INT >= 35) {
-                setOnApplyWindowInsetsListener { view, insets ->
-                    val bars = insets.getInsets(android.view.WindowInsets.Type.systemBars() or
-                        android.view.WindowInsets.Type.displayCutout())
-                    view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-                    insets
-                }
+        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val web = WebView(this)
+        web.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            allowContentAccess = false
+            allowFileAccess = false
+        }
+        web.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                if (!request.isForMainFrame) return false
+                val host = request.url.host ?: return true
+                return request.url.scheme != "https" ||
+                    (host != "youtube.com" && !host.endsWith(".youtube.com") && host != "accounts.google.com")
             }
         }
-        val bar = LinearLayout(this)
-        fun website(link: Uri = uri) {
-            if (!dialog.isShowing) return
-            listening = true
-            playlistWeb?.loadUrl(link.toString())
-        }
-        fun addButton(label: String, action: () -> Unit) {
-            val button = Button(this).apply {
-                text = label
-                isAllCaps = false
-                setTextColor(Color.WHITE)
-                setBackgroundColor(Color.TRANSPARENT)
-                setOnClickListener { action() }
-            }
-            bar.addView(button, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        }
-        addButton("Done") { dialog.dismiss() }
-        addButton("Player") {
-            listening = false
-            playlistWeb?.loadDataWithBaseURL("$origin/", html, "text/html", "UTF-8", null)
-        }
-        addButton("YouTube") { website() }
-        val web = WebView(this).apply {
-            setBackgroundColor(Color.rgb(19, 12, 39))
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            settings.mediaPlaybackRequiresUserGesture = false
-            settings.allowFileAccess = false
-            settings.allowContentAccess = false
-            webViewClient = object : WebViewClient() {
-                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                    if (!request.isForMainFrame) return false
-                    val message = request.url
-                    if (listening) {
-                        val host = message.host.orEmpty()
-                        return message.scheme != "https" ||
-                            (host != "youtube.com" && !host.endsWith(".youtube.com") && host != "youtu.be")
-                    }
-                    if (message.scheme == "liquid-player" && message.host == "screen-off") {
-                        val id = message.getQueryParameter("v") ?: video
-                        val link = if (id != null && validId.matches(id) &&
-                            (list != null || id == video || id in queue)) {
-                            val target = Uri.parse("https://www.youtube.com/watch").buildUpon()
-                                .appendQueryParameter("v", id)
-                            if (list != null) {
-                                target.appendQueryParameter("list", list)
-                                message.getQueryParameter("index")?.toIntOrNull()?.takeIf { it in 1..999999 }
-                                    ?.let { target.appendQueryParameter("index", it.toString()) }
-                            }
-                            message.getQueryParameter("t")?.toIntOrNull()?.takeIf { it in 1..604800 }
-                                ?.let { target.appendQueryParameter("t", it.toString()) }
-                            target.build()
-                        } else uri
-                        view.post { website(link) }
-                        return true
-                    }
-                    if (request.url.scheme == "liquid-player" || request.hasGesture()) {
-                        view.post { website() }
-                        return true
-                    }
-                    return request.url.scheme != "https"
-                }
-            }
-        }
-        layout.addView(bar)
-        layout.addView(web, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        layout.addView(Button(this).apply {
+            text = "Done"
+            setOnClickListener { dialog.dismiss() }
+        })
+        layout.addView(web, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,0,1f))
         dialog.setContentView(layout)
         dialog.setOnDismissListener {
             layout.removeView(web)
-            web.stopLoading()
             web.destroy()
             if (playlistDialog === dialog) {
                 playlistDialog = null
                 playlistWeb = null
-                listening = false
             }
         }
         dialog.show()
         playlistDialog = dialog
         playlistWeb = web
-        if (listening) web.loadUrl(url)
-        else web.loadDataWithBaseURL("$origin/",html,"text/html","UTF-8",null)
+        web.loadUrl(url)
         return true
     }
 
     override fun onPause() {
-        if (!listening) playlistWeb?.onPause()
+        playlistWeb?.onPause()
         super.onPause()
     }
 
@@ -832,5 +748,54 @@ object MusicEngine {
             } catch (_: Throwable) {
             }
         }
+    }
+}
+
+private class InlineVideo(context: Context, id: Int, args: Any?,
+                          messenger: BinaryMessenger) : PlatformView {
+    private val channel = MethodChannel(messenger, "com.worldis391/inline/$id")
+    private val web = WebView(context)
+    private var failure: String? = null
+
+    init {
+        web.setBackgroundColor(Color.BLACK)
+        web.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            mediaPlaybackRequiresUserGesture = false
+            allowFileAccess = false
+            allowContentAccess = false
+        }
+        web.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                request.isForMainFrame
+        }
+        try {
+            val json = JSONObject(args as? Map<*, *> ?: emptyMap<String, Any>())
+                .toString().replace("<", "\\u003c")
+            val document = context.assets.open("flutter_assets/assets/inline_player.html")
+                .bufferedReader().use { it.readText() }.replace("__SOURCE__", json)
+            val origin = "https://" + context.packageName.lowercase() + "/"
+            web.loadDataWithBaseURL(origin, document, "text/html", "UTF-8", null)
+        } catch (e: Exception) {
+            failure = e.localizedMessage ?: "Unable to open player"
+        }
+        channel.setMethodCallHandler { call, result ->
+            if (failure != null) {
+                result.error("inline", failure, null)
+            } else if (call.method in setOf("play", "pause", "seek", "state")) {
+                val x = (call.arguments as? Number)?.toDouble()?.takeIf { it.isFinite() } ?: 0.0
+                val script = "window.transport && window.transport('" + call.method + "'," + x + ")"
+                web.evaluateJavascript(script) { result.success(it) }
+            } else result.notImplemented()
+        }
+    }
+
+    override fun getView() = web
+
+    override fun dispose() {
+        channel.setMethodCallHandler(null)
+        web.stopLoading()
+        web.destroy()
     }
 }

@@ -26,6 +26,13 @@ class QueueScreen extends StatelessWidget {
     return ListenableBuilder(
       listenable: player,
       builder: (context, _) {
+        void select(int index) {
+          if (player.queue[index].isYouTube && player.playerOpen) {
+            Navigator.of(context).pop();
+          }
+          player.jumpTo(index);
+        }
+
         final queue = player.queue;
         final current = player.current;
         final upNext =
@@ -69,7 +76,7 @@ class QueueScreen extends StatelessWidget {
                         for (final track in played.take(4))
                           _PlayedRow(
                             track: track,
-                            onTap: () => player.jumpTo(queue.indexOf(track)),
+                            onTap: () => select(queue.indexOf(track)),
                           ),
                       ],
                       SectionLabel(
@@ -89,7 +96,7 @@ class QueueScreen extends StatelessWidget {
                         index: index,
                         child: _QueueRow(
                           track: track,
-                          onTap: () => player.jumpTo(startIndex + index),
+                          onTap: () => select(startIndex + index),
                           onMore: () => _showRowActions(
                               context, player, startIndex + index, track),
                         ),

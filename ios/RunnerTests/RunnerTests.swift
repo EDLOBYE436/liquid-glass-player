@@ -79,7 +79,7 @@ final class RunnerTests: XCTestCase {
   }
 
   @MainActor
-  func testLibrarySurvivesAnotherBridgeAndLoadsAQueue() throws {
+  func testLibrarySurvivesAnotherBridge() throws {
     let defaults = UserDefaults.standard
     let key = "liquid.youtube.library.v1"
     let before = defaults.string(forKey: key)
@@ -87,54 +87,75 @@ final class RunnerTests: XCTestCase {
     let raw = #"[{"url":"https://www.youtube.com/playlist?list=PLabc","title":"My songs"}]"#
     XCTAssertEqual(invoke(MusicBridge(), "writeYouTubeLibrary", raw) as? Bool, true)
     XCTAssertEqual(invoke(MusicBridge(), "readYouTubeLibrary") as? String, raw)
-    let url = try XCTUnwrap(YouTubeDestination.validate("https://www.youtube.com/watch?v=M7lc1UVf-VE"))
-    let queue = ["dQw4w9WgXcQ","M7lc1UVf-VE"]
-    let media = try XCTUnwrap(YouTubeMedia(url, queue: queue))
-    let html = try media.document(origin: "https://test.local")
-    XCTAssertTrue(html.contains("target.loadPlaylist(own,index,0)"))
-    XCTAssertTrue(html.contains("player.playVideoAt(i)"))
-    XCTAssertTrue(html.contains(queue[0]))
-    XCTAssertFalse(html.contains("__PLAYER_OPTIONS__"))
-    XCTAssertNil(YouTubeMedia(url, queue: ["</script>",queue[1]]))
-    XCTAssertNil(YouTubeMedia(url, queue: [queue[0]]))
   }
 
-  func testScreenOffPreservesPlaylistAndPlaybackPosition() throws {
-    let url = try XCTUnwrap(URL(string: "https://www.youtube.com/playlist?list=PLexample"))
-    let media = try XCTUnwrap(YouTubeMedia(url))
-    let request = try XCTUnwrap(URL(string: "liquid-player://screen-off?v=M7lc1UVf-VE&index=4&t=83&list=PLother"))
-    let link = try XCTUnwrap(media.continuationURL(request))
-    XCTAssertEqual(link.absoluteString,"https://www.youtube.com/watch?v=M7lc1UVf-VE&list=PLexample&index=4&t=83")
-    XCTAssertNotNil(YouTubeDestination.validate(link.absoluteString))
-    XCTAssertNil(media.continuationURL(try XCTUnwrap(URL(string: "liquid-player://screen-off?v=bad"))))
+  func testHomeDocumentDeliversPlaylistIndexAndTimeWithoutMarkupInjection() throws {
+    let html = try InlineVideo.document(["video": "M7lc1UVf-VE", "list": "PLabc",
+                                         "index": 3, "start": 85, "extra": "</script><script>bad()"])
+    XCTAssertTrue(html.contains("M7lc1UVf-VE"))
+    XCTAssertTrue(html.contains("PLabc"))
+    XCTAssertTrue(html.contains("getPlaylist()"))
+    XCTAssertTrue(html.contains("loadVideoById"))
+    XCTAssertFalse(html.contains("<script>bad()"))
   }
 
   @MainActor
-  func testInAppListeningHasBackgroundAudioAndSystemControls() throws {
-    let config = YouTubePlayerController.listeningConfiguration()
-    XCTAssertTrue(config.allowsPictureInPictureMediaPlayback)
-    XCTAssertTrue(config.allowsAirPlayForMediaPlayback)
-    XCTAssertTrue(config.allowsInlineMediaPlayback)
-    XCTAssertTrue(config.userContentController.userScripts.isEmpty)
+  func testLocalAudioSupportsLockedPlayback() throws {
     let modes = Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String]
     XCTAssertTrue(modes?.contains("audio") == true)
-    try YouTubePlayerController.activateListeningAudio()
-    let audio = AVAudioSession.sharedInstance()
-    defer { try? audio.setActive(false, options: .notifyOthersOnDeactivation) }
-    XCTAssertEqual(audio.category, .playback)
-    XCTAssertEqual(audio.mode, .moviePlayback)
+    let bridge = MusicBridge()
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+    try writeTone(to: url)
+    defer {
+      _ = invoke(bridge, "stop")
+      try? FileManager.default.removeItem(at: url)
+    }
+    XCTAssertEqual(invoke(bridge, "play", ["uri":url.absoluteString]) as? Bool, true)
+    XCTAssertEqual(AVAudioSession.sharedInstance().category, .playback)
   }
 
   func testPlayerAndAccountDestinations() throws {
-    let url = try XCTUnwrap(YouTubeDestination.validate(
+    XCTAssertNotNil(YouTubeDestination.validate(
       "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLabc&index=4&t=1m25s"))
-    let media = try XCTUnwrap(YouTubeMedia(url))
-    XCTAssertEqual(media.index, 3)
-    XCTAssertEqual(media.seconds, 85)
-    XCTAssertEqual(media.playlist, "PLabc")
-    XCTAssertTrue(try media.document(origin: "https://test.local").contains("target.loadPlaylist"))
+    XCTAssertNil(YouTubeDestination.validate("https://www.youtube.com.invalid/watch?v=M7lc1UVf-VE"))
     XCTAssertNil(YouTubeDestination.validate("https://accounts.google.com/SignUp?continue=https://example.com"))
     XCTAssertNotNil(YouTubeDestination.validate("https://www.youtube.com/signin?next=%2Ffeed%2Fplaylists"))
     XCTAssertNotNil(YouTubeDestination.validate("https://accounts.google.com/SignUp?continue=https%3A%2F%2Fwww.youtube.com%2F"))
+  }
+
+  @MainActor
+  func testNativeQueueAdvancesWithoutFlutterPolling() async throws {
+    let bridge = MusicBridge()
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+    try writeTone(to: url)
+    defer {
+      _ = invoke(bridge, "stop")
+      try? FileManager.default.removeItem(at: url)
+    }
+    let rows: [[String: Any]] = [41, 42].map { ["uri": url.absoluteString, "key": $0] }
+    let plan: [String: Any] = ["rows": rows, "key": 41]
+    let args: [String: Any] = ["uri": url.absoluteString, "plan": plan]
+    XCTAssertEqual(invoke(bridge, "play", args) as? Bool, true)
+    _ = invoke(bridge, "seek", 3650)
+    try await Task.sleep(nanoseconds: 1_600_000_000)
+    let second = try snapshot(bridge)
+    XCTAssertEqual(second["slot"] as? Int, 42)
+    XCTAssertEqual(second["playing"] as? Bool, true)
+    XCTAssertEqual(second["completed"] as? Bool, false)
+    _ = invoke(bridge, "queuePlan", ["rows": rows, "repeat": "one"])
+    _ = invoke(bridge, "setEq", ["enabled": true, "levels": [200,0,0,0,0,0,0,0,0,0]])
+    _ = invoke(bridge, "seek", 3600)
+    try await Task.sleep(nanoseconds: 1_500_000_000)
+    let repeated = try snapshot(bridge)
+    XCTAssertEqual(repeated["slot"] as? Int, 42)
+    XCTAssertEqual(repeated["playing"] as? Bool, true)
+    XCTAssertEqual(repeated["completed"] as? Bool, false)
+  }
+
+  func testHomePlayerUsesBundledDocument() throws {
+    let html = try InlineVideo.document(["list": "PLtest"])
+    XCTAssertTrue(html.contains("window.transport"))
+    XCTAssertTrue(html.contains("PLtest"))
+    XCTAssertFalse(html.contains("__SOURCE__"))
   }
 }

@@ -1,6 +1,6 @@
 import '../util/format.dart';
 
-/// One playable audio file discovered in the platform media library.
+/// One device track or an online queue entry.
 class Track {
   const Track({
     required this.id,
@@ -12,6 +12,29 @@ class Track {
     required this.albumId,
     this.artPath,
   });
+
+  bool get isYouTube => uri.startsWith('https://www.youtube.com/');
+  String get localKey => uri.contains('/Documents/')
+      ? 'documents:${uri.split('/Documents/').last}'
+      : id;
+
+  factory Track.youtube(Uri url,
+      {String? title,
+      String artist = 'YouTube',
+      String album = 'YouTube',
+      String? group,
+      int durationMs = 0}) {
+    final list = url.queryParameters['list'];
+    final video = url.queryParameters['v'];
+    return Track(
+        id: list == null ? 'yt:$video' : 'yt-list:$list',
+        title: title ?? (list == null ? 'YouTube video' : 'YouTube playlist'),
+        artist: artist,
+        album: album,
+        albumId: group ?? 'youtube',
+        durationMs: durationMs,
+        uri: url.toString());
+  }
 
   final String id;
   final String title;
@@ -29,8 +52,9 @@ class Track {
   String get durationLabel => formatDuration(duration);
 
   /// Groups tracks that belong to the same album across the whole library.
-  String get albumKey =>
-      albumId.isNotEmpty && albumId != '0' ? 'album:$albumId' : 'album:$album::$artist';
+  String get albumKey => albumId.isNotEmpty && albumId != '0'
+      ? 'album:$albumId'
+      : 'album:$album::$artist';
 
   factory Track.fromMap(Map<Object?, Object?> map) {
     String text(Object? value, [String fallback = '']) {

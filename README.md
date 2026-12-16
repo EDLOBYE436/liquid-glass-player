@@ -1,4 +1,4 @@
-# Liquid Glass Player 1.4
+# Liquid Glass Player 1.5
 
 Android va iPhone uchun Flutter musiqa pleyeri. Qurilmadagi audio, navbat,
 sinxron matnlar, albom muqovalari va ekvalayzer bilan ishlaydi.
@@ -16,8 +16,9 @@ sinxron matnlar, albom muqovalari va ekvalayzer bilan ishlaydi.
   pleylist, tartib raqami va vaqt saqlanadi. Ochiq videolar uchun YouTube
   IFrame pleyeri ishlatiladi. Maxfiy yoki joylashtirish cheklangan videolar
   uchun YouTube site tugmasini tanlang. Ijro boshlanishi uchun ba’zan
-  videodagi Play tugmasini bosish kerak. Android’da oddiy videolar YouTube ilovasida
-  yoki brauzerda ochiladi.
+  videodagi Play tugmasini bosish kerak. Pleylist Home ro‘yxatida ko‘rinadi.
+  Ilova YouTube IFrame API orqali ochiq pleylistdagi treklarni olib,
+  ularni Home navbatiga joylaydi. Video oynasi yopilganda ijro to‘xtaydi.
 - **Library** ichida so‘nggi qidiruvlar, olti shisha sozlamasi, Reset,
   Copy CSS, sozlamalar va albomlar mavjud. Qidiruv tarixi, navbat va
   sozlamalar joriy sessiya davomida saqlanadi.
@@ -42,17 +43,19 @@ pleylist uchun Open on YouTube orqali hisobingizga kiring.
 
 ## Ekran qulflanganda tinglash
 
-- Library → YouTube playlists ichida Screen off tugmasini yoqing va
-  ro‘yxatni tanlang. YouTube sahifasi ilovaning o‘zida ochiladi. Play yoki
-  Play all ni bosing. Qo‘shimcha ilova talab qilinmaydi.
-- Ijro vaqtida Listening mode tanlansa, ochiq video, pleylist raqami va
-  ijro vaqti ichki veb-pleyerga uzatiladi. Saved videos ichida bu rejim faqat joriy videoni ochadi.
-- iPhone’da tizim qo‘llasa, videoning PiP tugmasi videoni kichik oynaga o‘tkazadi.
-  Ekranni qulflashdan oldin ijroni boshlang. Sayt va tizim ruxsat bergan
-  hollarda qulf ekranidagi Play tugmasidan foydalanish mumkin.
-- YouTube yoki tizim fon ijrosini cheklashi mumkin. Barcha videolar uchun
-  uzluksiz ijro kafolatlanmaydi. Mahalliy fayllar iOS audio sessiyasida
-  ijro etiladi. YouTube musiqalari yuklab olinmaydi.
+iPhone’da mahalliy fayllar uchun navbat, avtomatik keyingi trek, takrorlash,
+aralashtirish va qulf ekranidagi boshqaruv tugmalari iOS audio sessiyasida ishlaydi.
+
+1. Library → YouTube playlists → Screen off ni yoqing.
+2. Pleylistni bosing. Home qo‘shiqlarini kerakli tartibda belgilang yoki
+   Add music from device orqali o‘zingizdagi fayllarni tanlang.
+3. Save ni bosing. Bu tartib pleylistga bog‘lanadi va ijro boshlanadi.
+   Ro‘yxatni o‘zgartirish uchun uch nuqta → Link songs from Home ni tanlang.
+4. Onlayn videolarga qaytish uchun Screen off ni o‘chiring.
+
+YouTube havolasi o‘zi mahalliy audio fayl yaratmaydi. Video ko‘rinmay
+qolganda YouTube oqimi to‘xtaydi. Videolar yuklab olinmaydi.
+[YouTube IFrame qoidalari](https://developers.google.com/youtube/terms/developer-policies).
 
 ## Musiqa fayllari
 

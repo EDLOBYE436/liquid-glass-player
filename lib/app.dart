@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'app_scope.dart';
 import 'screens/home_shell.dart';
+import 'screens/now_playing_screen.dart';
 import 'services/accounts_service.dart';
 import 'services/audio_effects.dart';
 import 'services/collections_service.dart';
@@ -34,6 +35,7 @@ class _LiquidPlayerAppState extends State<LiquidPlayerApp> {
 
   String? _lastRemembered;
   String? _shownError;
+  final _navigator = GlobalKey<NavigatorState>();
   final _messenger = GlobalKey<ScaffoldMessengerState>();
 
   @override
@@ -41,6 +43,17 @@ class _LiquidPlayerAppState extends State<LiquidPlayerApp> {
     super.initState();
     _library = MusicLibrary();
     _player = PlayerService();
+    _player.requestPlayer = () {
+      if (!_player.playerOpen &&
+          mounted &&
+          !const {
+            AppLifecycleState.paused,
+            AppLifecycleState.hidden,
+            AppLifecycleState.detached
+          }.contains(WidgetsBinding.instance.lifecycleState)) {
+        _navigator.currentState?.push(NowPlayingScreen.route());
+      }
+    };
     _settings = SettingsService();
     _accounts = AccountsService();
     _collections = CollectionsService();
@@ -123,6 +136,7 @@ class _LiquidPlayerAppState extends State<LiquidPlayerApp> {
       effects: _effects,
       motion: _motion,
       child: MaterialApp(
+        navigatorKey: _navigator,
         scaffoldMessengerKey: _messenger,
         title: 'Liquid Glass',
         debugShowCheckedModeBanner: false,

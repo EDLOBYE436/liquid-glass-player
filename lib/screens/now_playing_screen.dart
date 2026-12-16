@@ -10,6 +10,7 @@ import '../services/player_service.dart';
 import '../theme/palette.dart';
 import '../util/format.dart';
 import '../widgets/art_image.dart';
+import '../widgets/inline_video.dart';
 import '../widgets/transitions.dart';
 import '../widgets/aura_background.dart';
 import '../widgets/glass.dart';
@@ -20,10 +21,30 @@ import 'lyrics_screen.dart';
 import 'queue_screen.dart';
 import 'track_list_screen.dart';
 
-class NowPlayingScreen extends StatelessWidget {
+class NowPlayingScreen extends StatefulWidget {
   const NowPlayingScreen({super.key});
 
   static Route<void> route() => playerSheet(const NowPlayingScreen());
+
+  @override
+  State<NowPlayingScreen> createState() => _NowPlayingScreenState();
+}
+
+class _NowPlayingScreenState extends State<NowPlayingScreen> {
+  late PlayerService player;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    player = AppScope.of(context).player;
+    player.playerOpen = true;
+  }
+
+  @override
+  void dispose() {
+    player.playerOpen = false;
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -49,7 +70,8 @@ class NowPlayingScreen extends StatelessWidget {
                     builder: (context, bounds) => SingleChildScrollView(
                         physics: const ClampingScrollPhysics(),
                         child: SizedBox(
-                            height: math.max(bounds.maxHeight, 540),
+                            height: math.max(bounds.maxHeight,
+                                player.online ? 664.0 : 540.0),
                             child: Padding(
                               padding: const EdgeInsets.fromLTRB(24, 6, 24, 10),
                               child: Column(
@@ -61,6 +83,12 @@ class NowPlayingScreen extends StatelessWidget {
                                   Expanded(
                                     child: LayoutBuilder(
                                       builder: (context, constraints) {
+                                        if (player.online) {
+                                          return InlineVideo(
+                                              key: ValueKey(player.videoSerial),
+                                              player: player,
+                                              serial: player.videoSerial);
+                                        }
                                         final size = math.min(
                                           math.min(
                                               300.0,
@@ -146,10 +174,10 @@ class NowPlayingScreen extends StatelessWidget {
                                               child:
                                                   _Controls(player: player)))),
                                   const SizedBox(height: 14),
-                                  const RiseIn(
+                                  RiseIn(
                                       index: 5,
                                       sheet: true,
-                                      child: _BottomRow()),
+                                      child: _BottomRow(online: player.online)),
                                 ],
                               ),
                             )))),
@@ -183,7 +211,13 @@ class _TopBar extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.center,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text('PLAYING FROM LIBRARY', style: T.label),
+              Text(
+                  track.isYouTube
+                      ? 'PLAYING FROM YOUTUBE'
+                      : 'PLAYING FROM LIBRARY',
+                  style: T.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis),
               const SizedBox(height: 3),
               Text(
                 track.album,
@@ -243,9 +277,13 @@ class _TopBar extends StatelessWidget {
         ),
         _ActionRow(
           icon: Icons.album_rounded,
-          label: 'Go to album',
+          label: track.isYouTube ? 'View queue' : 'Go to album',
           onTap: () {
             Navigator.of(context).pop();
+            if (track.isYouTube) {
+              Navigator.of(context).push(QueueScreen.route());
+              return;
+            }
             final albumTracks = scope.library.tracks
                 .where((t) => t.albumKey == track.albumKey)
                 .toList(growable: false);
@@ -607,7 +645,8 @@ class _PlayButton extends StatelessWidget {
 }
 
 class _BottomRow extends StatelessWidget {
-  const _BottomRow();
+  const _BottomRow({required this.online});
+  final bool online;
 
   @override
   Widget build(BuildContext context) {
@@ -620,12 +659,26 @@ class _BottomRow extends StatelessWidget {
           iconSize: 20,
           onTap: () => Navigator.of(context).push(LyricsScreen.route()),
         ),
-        GlassIconButton(
-          icon: Icons.tune_rounded,
-          size: 46,
-          iconSize: 20,
-          onTap: () => Navigator.of(context).push(EqualizerScreen.route()),
-        ),
+        if (online)
+          GlassIconButton(
+              icon: Icons.open_in_new_rounded,
+              size: 46,
+              iconSize: 20,
+              onTap: () async {
+                final scope = AppScope.read(context);
+                final url = Uri.parse(scope.player.current!.uri);
+                await scope.player.pause();
+                if (context.mounted) {
+                  await scope.accounts.open(url, website: true);
+                }
+              })
+        else
+          GlassIconButton(
+            icon: Icons.tune_rounded,
+            size: 46,
+            iconSize: 20,
+            onTap: () => Navigator.of(context).push(EqualizerScreen.route()),
+          ),
         GlassIconButton(
           icon: Icons.queue_music_rounded,
           size: 46,

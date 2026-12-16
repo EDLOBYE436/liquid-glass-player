@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -9,11 +10,7 @@ import 'bridge.dart';
 
 enum RepeatMode { off, one, all }
 
-/// Playback controller.
-///
-/// The queue lives in Dart; the native side only knows how to play one URI at a
-/// time. Native state is polled instead of pushed, which keeps the platform
-/// code small and identical on both platforms.
+/// Shared queue for device audio and visible YouTube playback.
 class PlayerService extends ChangeNotifier {
   PlayerService({PlaybackBridge? bridge})
       : _bridge = bridge ?? const PlaybackBridge();
@@ -64,10 +61,192 @@ class PlayerService extends ChangeNotifier {
   double get volume => _volume;
   Duration get crossfade => _crossfade;
 
+  // Both sources use the same queue and transport controls. Only a mounted,
+  // visible platform view may service an online slot.
+  bool get online => current?.isYouTube == true;
+  int videoSerial = 0;
+  VoidCallback? requestPlayer;
+  bool playerOpen = false;
+  MethodChannel? _video;
+  bool _autoplay = false;
+  bool _expanded = false;
+
+  Map<String, Object?> get videoSource {
+    final params = Uri.parse(current!.uri).queryParameters;
+    final time = params['t'] ?? '';
+    final seconds = RegExp(r'(\d+)([hms]?)').allMatches(time).fold<int>(
+        0,
+        (sum, part) =>
+            sum +
+            (int.tryParse(part[1]!) ?? 0) *
+                (part[2] == 'h'
+                    ? 3600
+                    : part[2] == 'm'
+                        ? 60
+                        : 1));
+    return {
+      'video': params['v'],
+      'list': params['list'],
+      'index': (int.tryParse(params['index'] ?? '') ?? 0) - 1,
+      'start':
+          position.value > Duration.zero ? position.value.inSeconds : seconds,
+      'autoplay': _autoplay,
+    };
+  }
+
+  void attachVideo(int id, int serial) {
+    if (!online || videoSerial != serial) return;
+    _video = MethodChannel('com.worldis391/inline/$id');
+    _autoplay = false;
+    _startTicker();
+  }
+
+  void detachVideo(int serial) {
+    if (serial != videoSerial || !online) return;
+    _disconnect();
+    scheduleMicrotask(() {
+      if (serial == videoSerial && _video == null && _playing && !_disposed) {
+        _playing = false;
+        notifyListeners();
+      }
+    });
+  }
+
+  bool _disposed = false;
+  void _disconnect() {
+    final old = _video;
+    _video = null;
+    if (old != null) {
+      unawaited(old.invokeMethod<void>('pause').catchError((Object _) {}));
+      _ticker?.cancel();
+      _ticker = null;
+    }
+  }
+
+  Future<Map?> _command(String method, [double? seconds]) async {
+    final channel = _video;
+    if (channel == null) return null;
+    try {
+      final value = await channel.invokeMethod<Object?>(method, seconds);
+      if (_video != channel || _disposed) return null;
+      final map = value is String ? jsonDecode(value) : value;
+      return map is Map ? map : null;
+    } on Exception catch (e) {
+      if (_video == channel && !_disposed) _failed('YouTube $method · $e');
+      return null;
+    }
+  }
+
+  Future<void> _syncVideo(int token) async {
+    final state = await _command('state');
+    if (state == null || token != _generation || !online) return;
+    if (state['ready'] == false && state['error'] == '') return;
+    var changed = false;
+    final ids = state['catalog'];
+    if (!_expanded &&
+        ids is List &&
+        ids.isNotEmpty &&
+        ids.every(
+            (v) => v is String && RegExp(r'^[a-zA-Z0-9_-]{11}$').hasMatch(v))) {
+      final list = current!;
+      final selected =
+          ((state['index'] as num?)?.toInt() ?? 0).clamp(0, ids.length - 1);
+      final tracks = <Track>[
+        for (var i = 0; i < ids.length; i++)
+          Track.youtube(
+              Uri.https('www.youtube.com', '/watch', {'v': ids[i] as String}),
+              album: list.title,
+              group: list.id,
+              title: 'Track ${i + 1}'),
+      ];
+      final slot = _keys[_index];
+      _queue.replaceRange(_index, _index + 1, tracks);
+      _keys.replaceRange(_index, _index + 1, [
+        for (var i = 0; i < tracks.length; i++)
+          i == selected ? slot : _nextKey++
+      ]);
+      _index += selected;
+      _expanded = true;
+      changed = true;
+    }
+    final length =
+        Duration(milliseconds: (state['durationMs'] as num?)?.toInt() ?? 0);
+    final names = state['names'];
+    if (names is Map && names.isNotEmpty) {
+      for (var i = 0; i < _queue.length; i++) {
+        final track = _queue[i];
+        if (!track.id.startsWith('yt:')) continue;
+        final info = names[track.id.substring(3)];
+        if (info is! List || info.length < 2) continue;
+        final ms = i == _index && length > Duration.zero
+            ? length.inMilliseconds
+            : track.durationMs;
+        if (track.title == info.first &&
+            track.artist == info[1] &&
+            track.durationMs == ms) {
+          continue;
+        }
+        _queue[i] = Track.youtube(Uri.parse(track.uri),
+            title: info.first.toString(),
+            artist: info[1].toString(),
+            album: track.album,
+            group: track.albumId,
+            durationMs: ms);
+        changed = true;
+      }
+    }
+    final error = state['error'];
+    if (error is String && error.isNotEmpty) {
+      _failed(error);
+      return;
+    }
+    if (length > Duration.zero && _duration != length) {
+      _duration = length;
+      changed = true;
+    }
+    position.value =
+        Duration(milliseconds: (state['positionMs'] as num?)?.toInt() ?? 0);
+    if (state['completed'] == true) {
+      await _onCompleted();
+      return;
+    }
+    final playing = state['playing'] == true;
+    if (changed || playing != _playing) {
+      _playing = playing;
+      notifyListeners();
+    }
+  }
+
+  Map<String, Object> get _plan => {
+        'key': _keys[_index],
+        'repeat': _repeat.name,
+        'shuffle': _shuffle,
+        'volume': _volume,
+        'rows': [
+          for (var i = 0; i < _queue.length; i++)
+            {
+              'key': _keys[i],
+              'uri': _queue[i].uri,
+              'title': _queue[i].title,
+              'artist': _queue[i].artist
+            }
+        ],
+      };
+
+  void _updatePlan() {
+    if (current != null &&
+        !online &&
+        _ticker != null &&
+        defaultTargetPlatform == TargetPlatform.iOS) {
+      _bridge.queuePlan(_plan);
+    }
+  }
+
   set volume(double value) {
     final next = value.clamp(0.0, 1.0).toDouble();
     if ((next - _volume).abs() < 0.001) return;
     _volume = next;
+    _updatePlan();
     _appliedVolume = -1;
     _applyFade(force: true);
     notifyListeners();
@@ -99,7 +278,7 @@ class PlayerService extends ChangeNotifier {
 
   Future<void> jumpTo(int index) async {
     if (index < 0 || index >= _queue.length) return;
-    if (index != _index) _history.add(_index);
+    if (_index >= 0 && index != _index) _history.add(_keys[_index]);
     await _load(index);
   }
 
@@ -107,6 +286,17 @@ class PlayerService extends ChangeNotifier {
     if (current == null || _loading) return;
     if (_playing) {
       await pause();
+      return;
+    }
+    if (online && _error == null) {
+      if (_video == null) {
+        _autoplay = true;
+        requestPlayer?.call();
+      } else if (_ticker == null) {
+        await _load(_index);
+      } else {
+        await _command('play');
+      }
       return;
     }
     if (_ticker == null || _error != null) {
@@ -136,6 +326,15 @@ class PlayerService extends ChangeNotifier {
   }
 
   Future<void> pause() async {
+    if (online) {
+      _autoplay = false;
+      await _command('pause');
+      if (online && !_disposed) {
+        _playing = false;
+        notifyListeners();
+      }
+      return;
+    }
     if (!_playing && !_loading) return;
     ++_generation;
     _loading = false;
@@ -149,12 +348,11 @@ class PlayerService extends ChangeNotifier {
   Future<void> previous() async {
     if (_queue.isEmpty) return;
     if (position.value > const Duration(seconds: 3)) {
-      position.value = Duration.zero;
-      await _bridge.seek(Duration.zero);
+      await seek(Duration.zero);
       return;
     }
     if (_history.isNotEmpty) {
-      final target = _history.removeLast();
+      final target = _keys.indexOf(_history.removeLast());
       if (target >= 0 && target < _queue.length) {
         await _load(target);
         return;
@@ -171,6 +369,10 @@ class PlayerService extends ChangeNotifier {
         : (duration > Duration.zero && target > duration ? duration : target);
     position.value = clamped;
     notifyListeners();
+    if (online) {
+      await _command('seek', clamped.inMilliseconds / 1000.0);
+      return;
+    }
     await _bridge.seek(clamped);
     _appliedVolume = -1;
     _applyFade(force: true);
@@ -183,6 +385,7 @@ class PlayerService extends ChangeNotifier {
   void toggleShuffle() {
     _shuffle = !_shuffle;
     _history.clear();
+    _updatePlan();
     notifyListeners();
   }
 
@@ -192,10 +395,13 @@ class PlayerService extends ChangeNotifier {
       RepeatMode.all => RepeatMode.one,
       RepeatMode.one => RepeatMode.off,
     };
+    _updatePlan();
     notifyListeners();
   }
 
   Future<void> stop() async {
+    _disconnect();
+    _autoplay = false;
     ++_generation;
     _loading = false;
     _ticker?.cancel();
@@ -210,6 +416,7 @@ class PlayerService extends ChangeNotifier {
   void enqueue(Track track) {
     _queue.add(track);
     _keys.add(_nextKey++);
+    _updatePlan();
     notifyListeners();
   }
 
@@ -219,6 +426,7 @@ class PlayerService extends ChangeNotifier {
         _index < 0 ? _queue.length : (_index + 1).clamp(0, _queue.length);
     _queue.insert(at, track);
     _keys.insert(at, _nextKey++);
+    _updatePlan();
     notifyListeners();
   }
 
@@ -226,21 +434,22 @@ class PlayerService extends ChangeNotifier {
   void reorder(int oldIndex, int newIndex) {
     if (oldIndex < 0 || oldIndex >= _queue.length) return;
     var target = newIndex;
-    if (target > oldIndex) target -= 1;
+    // onReorderItem already supplies the final index.
     if (target < 0) target = 0;
     if (target >= _queue.length) target = _queue.length - 1;
     if (target == oldIndex) return;
 
-    final playing = current;
+    final playing = current == null ? null : _keys[_index];
     final moved = _queue.removeAt(oldIndex);
     final movedKey = _keys.removeAt(oldIndex);
     _queue.insert(target, moved);
     _keys.insert(target, movedKey);
     if (playing != null) {
-      final found = _queue.indexWhere((t) => t.id == playing.id);
+      final found = _keys.indexOf(playing);
       if (found >= 0) _index = found;
     }
     _history.clear();
+    _updatePlan();
     notifyListeners();
   }
 
@@ -263,10 +472,13 @@ class PlayerService extends ChangeNotifier {
     _queue.removeAt(index);
     _keys.removeAt(index);
     if (index < _index) _index -= 1;
+    _updatePlan();
     notifyListeners();
   }
 
   void clearQueue() {
+    _disconnect();
+    _autoplay = false;
     _queue.clear();
     _keys.clear();
     _history.clear();
@@ -300,7 +512,7 @@ class PlayerService extends ChangeNotifier {
   }
 
   void _applyFade({bool force = false}) {
-    if (current == null) return;
+    if (current == null || online) return;
     final target = _effectiveVolume;
     if (!force && (target - _appliedVolume).abs() < 0.02) return;
     _appliedVolume = target;
@@ -321,7 +533,11 @@ class PlayerService extends ChangeNotifier {
     final token = ++_generation;
     _ticker?.cancel();
     _ticker = null;
+    _disconnect();
+    ++videoSerial;
     final track = _queue[index];
+    _autoplay = track.isYouTube;
+    _expanded = false;
     _index = index;
     _error = null;
     _playing = false;
@@ -332,7 +548,16 @@ class PlayerService extends ChangeNotifier {
     // The previous track may have ended at zero volume.
     _applyFade(force: true);
     try {
-      final ok = await _bridge.play(track.uri, id: track.id);
+      if (track.isYouTube) {
+        await _bridge.stop();
+        if (token != _generation) return;
+        _loading = false;
+        requestPlayer?.call();
+        return;
+      }
+      final ok = await _bridge.play(track.uri,
+          id: track.id,
+          plan: defaultTargetPlatform == TargetPlatform.iOS ? _plan : null);
       if (token != _generation) return;
       _loading = false;
       if (!ok) {
@@ -362,11 +587,30 @@ class PlayerService extends ChangeNotifier {
     _ticking = true;
     final token = _generation;
     try {
+      if (online) {
+        await _syncVideo(token);
+        return;
+      }
       final state = await _bridge.state();
       if (token != _generation || state == null) return;
       if (state.error != null) {
         _failed(state.error!);
         return;
+      }
+      if (state.handoff != null) {
+        final target = _keys.indexOf(state.handoff!);
+        if (target >= 0) await _load(target);
+        return;
+      }
+      if (state.slot != null && state.slot != _keys[_index]) {
+        final target = _keys.indexOf(state.slot!);
+        if (target < 0) return;
+        _history.add(_keys[_index]);
+        _index = target;
+        _appliedVolume = -1;
+        _duration = state.duration;
+        _playing = state.playing;
+        notifyListeners();
       }
       if (state.duration > Duration.zero && state.duration != _duration) {
         _duration = state.duration;
@@ -407,7 +651,7 @@ class PlayerService extends ChangeNotifier {
       while (target == _index) {
         target = _random.nextInt(_queue.length);
       }
-      if (_index >= 0) _history.add(_index);
+      if (_index >= 0) _history.add(_keys[_index]);
       await _load(target);
       return;
     }
@@ -435,6 +679,8 @@ class PlayerService extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
+    _disconnect();
     ++_generation;
     _ticker?.cancel();
     position.dispose();

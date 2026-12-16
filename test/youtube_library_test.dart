@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:liquid_glass_player/app.dart';
+import 'package:liquid_glass_player/widgets/inline_video.dart';
 import 'package:liquid_glass_player/services/bridge.dart';
 import 'package:liquid_glass_player/services/youtube_library.dart';
 
@@ -39,6 +40,18 @@ void main() {
           return true;
         case 'scanSongs':
           return [];
+        case 'importAudioFiles':
+          return [
+            for (final id in ['B', 'A'])
+              {
+                'id': id,
+                'uri': 'file:///Documents/$id.mp3',
+                'title': 'Song $id',
+                'durationMs': 60000
+              }
+          ];
+        case 'play':
+          return true;
         default:
           return null;
       }
@@ -163,8 +176,9 @@ void main() {
     await tap(t, 'Library');
     await tap(t, 'YouTube playlists');
     await tap(t, 'Play playlist');
-    expect(launches.single['url'], canonical);
-    expect(launches.single['website'], false);
+    expect(launches, isEmpty);
+    expect(t.widget<InlineVideo>(find.byType(InlineVideo)).player.current!.uri,
+        canonical);
     await t.pumpWidget(const SizedBox.shrink());
     await wait(t, 2);
   });
@@ -186,18 +200,22 @@ void main() {
     await tap(t, 'Paste & add');
     expect(find.text('Already in your library.'), findsOneWidget);
     await tap(t, 'Play all');
-    expect(launches.single['queue'], ['M7lc1UVf-VE', 'dQw4w9WgXcQ']);
-    expect(launches.single['url'], contains('M7lc1UVf-VE'));
+    final player = t.widget<InlineVideo>(find.byType(InlineVideo)).player;
+    expect(player.queue.map((e) => e.id), ['yt:M7lc1UVf-VE', 'yt:dQw4w9WgXcQ']);
+    expect(player.index, 0);
+    await t.binding.handlePopRoute();
+    await wait(t);
     await t.tap(find.text('Play video').last);
     await wait(t);
-    expect(launches.last['url'], contains('dQw4w9WgXcQ'));
-    expect(launches.last['queue'], launches.first['queue']);
+    expect(player.index, 1);
+    expect(player.current!.uri, contains('dQw4w9WgXcQ'));
+    expect(launches, isEmpty);
     await t.pumpWidget(const SizedBox.shrink());
     await wait(t, 2);
   });
 
   testWidgets(
-      'screen-off mode opens a real playlist in the built-in player and preserves the URL',
+      'screen off requires user audio and never opens a hidden web page',
       (t) async {
     storage = jsonEncode({
       'screenOff': true,
@@ -207,12 +225,45 @@ void main() {
     await tap(t, 'Library');
     await tap(t, 'YouTube playlists');
     await tap(t, 'Focus mix');
-    expect(launches.single['listening'], true);
-    expect(launches.single['url'], canonical);
-    expect(launches.single['website'], false);
+    expect(find.textContaining('Choose your own audio'), findsOneWidget);
+    expect(launches, isEmpty);
     await t.pumpWidget(const SizedBox.shrink());
     await wait(t, 2);
   });
+  testWidgets(
+      'Home opens a saved playlist in the shared player without a website',
+      (t) async {
+    storage = jsonEncode([SavedYouTube.parse(playlist, name: 'City sounds')]);
+    await boot(t);
+    await tap(t, 'City sounds');
+    final player = t.widget<InlineVideo>(find.byType(InlineVideo)).player;
+    expect(player.videoSource['list'], 'PLabc123');
+    expect(find.byIcon(Icons.skip_next_rounded), findsWidgets);
+    expect(launches, isEmpty);
+    await t.pumpWidget(const SizedBox.shrink());
+    await wait(t, 2);
+  });
+
+  testWidgets('link device audio to a list, save and start in picker order',
+      (t) async {
+    storage = jsonEncode({
+      'screenOff': true,
+      'items': [SavedYouTube.parse(playlist, name: 'City sounds')]
+    });
+    await boot(t);
+    await tap(t, 'Library');
+    await tap(t, 'YouTube playlists');
+    await tap(t, 'City sounds');
+    await tap(t, 'Add music from device');
+    await tap(t, 'Save');
+    expect(jsonDecode(storage!)['local']['PLabc123'],
+        ['documents:B.mp3', 'documents:A.mp3']);
+    expect(launches, isEmpty);
+    expect(find.byType(InlineVideo), findsNothing);
+    await t.pumpWidget(const SizedBox.shrink());
+    await wait(t, 2);
+  });
+
   for (final size in [
     const Size(320, 568),
     const Size(390, 844),
@@ -250,13 +301,14 @@ void main() {
       await t.testTextInput.receiveAction(TextInputAction.done);
       await wait(t);
       expect(find.text('Already in your library.'), findsOneWidget);
-      await t.scrollUntilVisible(find.text('Listening mode'), 115,
+      await t.scrollUntilVisible(find.text('Screen off · Local files'), 115,
           scrollable: find.byType(Scrollable).first);
       await wait(t);
-      await t.ensureVisible(find.text('Listening mode').first);
+      await t.ensureVisible(find.text('Screen off · Local files').first);
       await wait(t);
-      await tap(t, 'Listening mode');
-      expect(launches.single['listening'], isTrue);
+      await tap(t, 'Screen off · Local files');
+      expect(find.textContaining('Choose your own audio'), findsOneWidget);
+      expect(launches, isEmpty);
       await t.pumpWidget(const SizedBox.shrink());
       await wait(t, 2);
     });

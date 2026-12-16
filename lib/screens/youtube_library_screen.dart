@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../app_scope.dart';
+import '../models/track.dart';
 import '../services/youtube_library.dart';
 import '../theme/palette.dart';
 import '../widgets/common.dart';
@@ -10,12 +11,30 @@ import '../widgets/glass.dart';
 import '../widgets/page_scaffold.dart';
 
 Future<void> launchYouTube(BuildContext context, Uri url,
-    {bool website = false,
-    bool listening = false,
-    List<String> queue = const []}) async {
+    {bool website = false, List<String> queue = const []}) async {
   final scope = AppScope.read(context);
-  final ok = await scope.accounts
-      .open(url, website: website, listening: listening, queue: queue);
+  final list = url.queryParameters['list'];
+  if (!website &&
+      !const {'WL', 'LL'}.contains(list) &&
+      const {'/watch', '/playlist'}.contains(url.path)) {
+    final library = scope.accounts.library;
+    final items = [...library.playlists, ...library.videos];
+    Track fromUrl(Uri value) {
+      final saved = items.where((e) => e.url == value).firstOrNull;
+      return saved?.track ?? Track.youtube(value);
+    }
+
+    final tracks = queue.isEmpty
+        ? [fromUrl(url)]
+        : [
+            for (final id in queue)
+              fromUrl(Uri.https('www.youtube.com', '/watch', {'v': id}))
+          ];
+    await scope.player.playTracks(tracks,
+        startIndex: queue.indexOf(url.queryParameters['v'] ?? ''));
+    return;
+  }
+  final ok = await scope.accounts.open(url, website: true);
   if (ok) {
     if (context.mounted) await scope.player.pause();
     return;
@@ -107,13 +126,25 @@ class _YouTubeLibraryScreenState extends State<YouTubeLibraryScreen> {
             : 'Added to Saved videos.');
   }
 
+  Future<void> _local(SavedYouTube item) async {
+    final scope = AppScope.read(context);
+    final saved = await Navigator.of(context)
+        .push(glassRoute<bool>((_) => LocalPlaylistScreen(item: item)));
+    if (!mounted || saved != true) return;
+    final files =
+        scope.accounts.library.linked(item.list, scope.library.tracks);
+    if (files.isNotEmpty) await scope.player.playTracks(files);
+  }
+
   Future<void> _options(SavedYouTube item) async {
     final library = AppScope.read(context).accounts.library;
     final action = await showGlassSheet<String>(context,
         title: 'Library options',
         children: [
           for (final option in [
-            ('Listening mode', Icons.lock_outline_rounded),
+            if (item.isPlaylist)
+              ('Link songs from Home', Icons.lock_outline_rounded),
+            ('Add to queue', Icons.queue_music_rounded),
             ('Open on YouTube', Icons.open_in_new_rounded),
             ('Rename', Icons.edit_outlined),
             ('Remove from library', Icons.remove_circle_outline_rounded),
@@ -124,12 +155,16 @@ class _YouTubeLibraryScreenState extends State<YouTubeLibraryScreen> {
                 onTap: () => Navigator.pop(context, option.$1)),
         ]);
     if (!mounted || action == null) return;
-    if (action == 'Listening mode') {
-      await launchYouTube(context, item.url,
-          listening: true,
-          queue: item.isPlaylist
-              ? const []
-              : library.videos.map((v) => v.video!).toList());
+    if (action == 'Link songs from Home') return _local(item);
+    if (action == 'Add to queue') {
+      final scope = AppScope.read(context);
+      final local = library.screenOff
+          ? library.linked(item.list, scope.library.tracks)
+          : <Track>[];
+      for (final track in local.isEmpty ? [item.track] : local) {
+        scope.player.enqueue(track);
+      }
+      _show('Added to queue.');
       return;
     }
     if (action == 'Open on YouTube') {
@@ -197,8 +232,17 @@ class _YouTubeLibraryScreenState extends State<YouTubeLibraryScreen> {
               final playlists = library.playlists.reversed.toList();
               final videos = library.videos;
               void play(SavedYouTube item) {
+                if (item.isPlaylist && library.screenOff) {
+                  final scope = AppScope.read(context);
+                  final files = library.linked(item.list, scope.library.tracks);
+                  if (files.isEmpty) {
+                    _local(item);
+                  } else {
+                    scope.player.playTracks(files);
+                  }
+                  return;
+                }
                 launchYouTube(context, item.url,
-                    listening: item.isPlaylist && library.screenOff,
                     queue: item.isPlaylist
                         ? const []
                         : videos.map((v) => v.video!).toList());
@@ -318,7 +362,7 @@ class _YouTubeLibraryScreenState extends State<YouTubeLibraryScreen> {
                               SettingRow(
                                 title: 'Screen off',
                                 subtitle:
-                                    'Use the built-in web player. Start playback before locking. Some videos may stop.',
+                                    'Tap a playlist to link your own audio files. YouTube needs the screen on.',
                                 icon: Icons.lock_outline_rounded,
                                 trailing: GlassSwitch(
                                     value: library.screenOff,
@@ -435,7 +479,7 @@ class _SavedRow extends StatelessWidget {
                                     child: Text(
                                         item.isPlaylist
                                             ? (listening
-                                                ? 'Listening mode'
+                                                ? 'Screen off · Local files'
                                                 : 'Play playlist')
                                             : 'Play video',
                                         style: T.caption)),
@@ -448,5 +492,135 @@ class _SavedRow extends StatelessWidget {
                       const Icon(Icons.more_horiz_rounded, color: Pal.inkSoft),
                   onPressed: options),
             ])));
+  }
+}
+
+class LocalPlaylistScreen extends StatefulWidget {
+  const LocalPlaylistScreen({super.key, required this.item});
+  final SavedYouTube item;
+  @override
+  State<LocalPlaylistScreen> createState() => _LocalPlaylistScreenState();
+}
+
+class _LocalPlaylistScreenState extends State<LocalPlaylistScreen> {
+  late final selected =
+      AppScope.read(context).accounts.library.keysFor(widget.item).toList();
+  bool busy = false;
+  String? error;
+
+  Future<void> pickFiles() async {
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    final library = AppScope.read(context).library;
+    final files = await library.importFromFiles();
+    if (!mounted) return;
+    setState(() {
+      for (final track in files) {
+        if (!selected.contains(track.localKey)) selected.add(track.localKey);
+      }
+      busy = false;
+      error = library.error;
+    });
+  }
+
+  Future<void> save() async {
+    final scope = AppScope.read(context);
+    final library = scope.accounts.library;
+    final available = scope.library.tracks.map((e) => e.localKey).toSet();
+    setState(() => busy = true);
+    final keys = selected.where(available.contains).toList();
+    if (!await library.linkFiles(widget.item, keys)) {
+      if (mounted) {
+        setState(() {
+          busy = false;
+          error = library.error ?? 'Try again.';
+        });
+      }
+      return;
+    }
+    if (mounted) Navigator.of(context).pop(true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final library = AppScope.of(context).library;
+    return GlassPage(
+      title: 'Screen off',
+      trailing:
+          TextButton(onPressed: busy ? null : save, child: const Text('Save')),
+      child: ListenableBuilder(
+          listenable: library,
+          builder: (context, _) {
+            final tracks = library.tracks;
+            return ListView.builder(
+                itemCount: tracks.length + 1,
+                itemBuilder: (context, i) {
+                  if (i == 0) {
+                    return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(widget.item.title,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: T.title),
+                          const SizedBox(height: 10),
+                          Text(
+                              'YouTube needs the screen on. Choose your own audio files in playback order to listen while locked.',
+                              style: T.body),
+                          const SizedBox(height: 12),
+                          SettingsGroup(children: [
+                            SettingRow(
+                                title: 'Add music from device',
+                                icon: Icons.add_rounded,
+                                onTap: busy ? null : pickFiles),
+                            if (selected.isNotEmpty)
+                              SettingRow(
+                                  title: 'Clear selection',
+                                  icon: Icons.clear_rounded,
+                                  onTap: busy
+                                      ? null
+                                      : () => setState(selected.clear)),
+                          ]),
+                          if (error != null) Text(error!, style: T.caption),
+                          if (busy) const LinearProgressIndicator(),
+                          const SizedBox(height: 16),
+                        ]);
+                  }
+                  final track = tracks[i - 1];
+                  final key = track.localKey;
+                  final order = selected.indexOf(key);
+                  return ListTile(
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                    title: Text(track.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: T.body),
+                    subtitle: Text(track.artist,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: T.caption),
+                    trailing: order < 0
+                        ? const Icon(Icons.add_circle_outline_rounded,
+                            color: Pal.inkSoft)
+                        : CircleAvatar(
+                            radius: 14,
+                            backgroundColor: Pal.ink,
+                            child: Text((order + 1).toString(),
+                                style: const TextStyle(color: Pal.bg))),
+                    onTap: busy
+                        ? null
+                        : () => setState(() {
+                              if (order < 0) {
+                                selected.add(key);
+                              } else {
+                                selected.removeAt(order);
+                              }
+                            }),
+                  );
+                });
+          }),
+    );
   }
 }

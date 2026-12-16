@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../app_scope.dart';
 import '../models/track.dart';
+import 'youtube_library_screen.dart';
 import '../theme/palette.dart';
 import '../widgets/art_image.dart';
 import '../widgets/common.dart';
@@ -75,12 +76,15 @@ class _HomeTabState extends State<HomeTab> {
     final player = scope.player;
 
     return ListenableBuilder(
-      listenable: Listenable.merge(<Listenable>[library, player]),
+      listenable: Listenable.merge(
+          <Listenable>[library, player, scope.accounts.library]),
       builder: (context, _) {
         final q = _query.trim().toLowerCase();
+        final saved = scope.accounts.library;
+        final home = [...library.tracks, ...saved.homeTracks];
         final tracks = q.isEmpty
-            ? List<Track>.from(library.tracks)
-            : library.tracks
+            ? home
+            : home
                 .where((t) =>
                     t.title.toLowerCase().contains(q) ||
                     t.artist.toLowerCase().contains(q) ||
@@ -126,12 +130,20 @@ class _HomeTabState extends State<HomeTab> {
                   physics: const AlwaysScrollableScrollPhysics(),
                   padding: EdgeInsets.fromLTRB(20, 6, 20, widget.bottomInset),
                   children: [
-                    _AddMusicPill(onTap: _addMusic),
+                    Row(children: [
+                      Expanded(child: _AddMusicPill(onTap: _addMusic)),
+                      IconButton(
+                          tooltip: 'Add YouTube playlist',
+                          onPressed: () => Navigator.of(context)
+                              .push(YouTubeLibraryScreen.route()),
+                          icon: const Icon(Icons.playlist_add_rounded,
+                              color: Pal.ink))
+                    ]),
                     const SizedBox(height: 14),
                     if (library.error != null)
                       Text(library.error!,
                           textAlign: TextAlign.center, style: T.body),
-                    if (library.loading && library.tracks.isEmpty)
+                    if (library.loading && home.isEmpty)
                       const Padding(
                         padding: EdgeInsets.only(top: 60),
                         child: Center(child: LoadingTracks()),
@@ -178,8 +190,22 @@ class _HomeTabState extends State<HomeTab> {
                           key: ValueKey(tracks[i].id),
                           index: i,
                           track: tracks[i],
-                          active: player.current?.id == tracks[i].id,
-                          onTap: () => player.playTracks(tracks, startIndex: i),
+                          active: player.current?.id == tracks[i].id ||
+                              player.current?.albumId == tracks[i].id,
+                          onTap: () {
+                            final track = tracks[i];
+                            if (saved.screenOff &&
+                                track.id.startsWith('yt-list:')) {
+                              final local = saved.linked(
+                                  Uri.parse(track.uri).queryParameters['list'],
+                                  library.tracks);
+                              if (local.isNotEmpty) {
+                                player.playTracks(local);
+                                return;
+                              }
+                            }
+                            player.playTracks(tracks, startIndex: i);
+                          },
                         ),
                   ],
                 ),

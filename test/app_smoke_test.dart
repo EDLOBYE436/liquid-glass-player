@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:liquid_glass_player/app.dart';
+import 'package:liquid_glass_player/widgets/inline_video.dart';
 import 'package:liquid_glass_player/widgets/glass_nav_bar.dart';
 import 'package:liquid_glass_player/widgets/transitions.dart';
 import 'package:liquid_glass_player/widgets/mini_player.dart';
@@ -273,11 +274,14 @@ void main() {
     }
 
     await submit('https://youtu.be/dQw4w9WgXcQ?list=PLabc&index=7&t=90');
-    expect(urls.single.path, '/watch');
-    expect(urls.single.queryParameters,
+    final player = tester.widget<InlineVideo>(find.byType(InlineVideo)).player;
+    expect(urls, isEmpty);
+    expect(Uri.parse(player.current!.uri).queryParameters,
         {'v': 'dQw4w9WgXcQ', 'list': 'PLabc', 'index': '7', 't': '90'});
+    await tester.binding.handlePopRoute();
+    await settle(tester);
     await submit('https://youtube.com.evil.invalid/watch?v=dQw4w9WgXcQ');
-    expect(urls, hasLength(1));
+    expect(urls, isEmpty);
     expect(find.textContaining('Paste a YouTube'), findsOneWidget);
     if (const String.fromEnvironment('YOUTUBE_API_KEY') == '') {
       await submit('  qo‘shiq & pop  ');
@@ -285,6 +289,11 @@ void main() {
     }
     openResult = false;
     await submit('youtube.com/playlist?list=PL123');
+    expect(player.videoSource['list'], 'PL123');
+    await tester.binding.handlePopRoute();
+    await settle(tester);
+    await tester.tap(find.text('Play on the YouTube site'));
+    await settle(tester);
     expect(find.textContaining('Could not open YouTube'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     await settle(tester, 4);
@@ -382,10 +391,14 @@ void main() {
     await settle(tester);
     await tester.tap(find.text('Play playlist'));
     await settle(tester);
-    expect(urls.last.queryParameters, {'list': 'PL1234567', 'index': '3'});
+    final player = tester.widget<InlineVideo>(find.byType(InlineVideo)).player;
+    expect(player.videoSource['index'], 2);
+    expect(player.videoSource['list'], 'PL1234567');
+    await tester.binding.handlePopRoute();
+    await settle(tester);
     await tester.tap(find.text('Play on the YouTube site'));
     await settle(tester);
-    expect(pages, [true, true, true, false, true]);
+    expect(pages, [true, true, true, true]);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

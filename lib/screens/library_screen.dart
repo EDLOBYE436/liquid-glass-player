@@ -69,12 +69,17 @@ class _LibraryScreenState extends State<LibraryScreen> {
         settings
       ]),
       builder: (context, _) {
-        final recents = collections.recents(library.tracks);
-        final liked = collections.liked(library.tracks);
+        final playable = [
+          ...library.tracks,
+          ...accounts.library.homeTracks,
+          ...scope.player.queue.where((t) => t.isYouTube)
+        ];
+        final recents = collections.recents(playable);
+        final liked = collections.liked(playable);
         final query = _query.trim().toLowerCase();
         final matches = query.isEmpty
             ? const <Track>[]
-            : library.tracks
+            : playable
                 .where((t) =>
                     t.title.toLowerCase().contains(query) ||
                     t.artist.toLowerCase().contains(query) ||

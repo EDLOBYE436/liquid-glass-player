@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<style>
+html,body,#stage,#video{width:100%;height:100%;margin:0;border:0;background:#100b1f;color:white}
+body{font:15px system-ui,sans-serif}
+#stage{display:grid;place-items:center}
+</style></head>
+<body><div id="stage"><div id="video">Loading YouTube…</div></div>
+<script>
+'use strict';
+const source=__SOURCE__;
+const valid=id=>typeof id==='string' && /^[a-zA-Z0-9_-]{11}$/.test(id);
+let player, ready=false, resolved=false, error='', ended=false, started=false;
+let pending=source.autoplay, seek=source.start, catalog=null, index=0;
+let names={};
+const requested=new Set();
+function describe(ids) {
+  for(const id of ids) {
+    if (!valid(id) || requested.has(id)) continue;
+    requested.add(id);
+    const link='https://www.youtube.com/watch?v='+id;
+    fetch('https://www.youtube.com/oembed?format=json&url='+encodeURIComponent(link),{credentials:'omit'})
+      .then(r=>r.ok?r.json():null).then(v=>{
+        if(v && typeof v.title==='string') names[id]=[v.title.slice(0,200),String(v.author_name||'YouTube').slice(0,100)];
+      }).catch(()=>{});
+  }
+}
+function select(id) {
+  resolved=true;
+  describe([id,...(catalog||[]).slice(index,index+5)]);
+  if (catalog) {
+    const more=catalog.slice(0,60);
+    const loadBatch=()=>{
+      if (!more.length) return;
+      describe(more.splice(0,4));
+      setTimeout(loadBatch,2000);
+    };
+    setTimeout(loadBatch,1600);
+  }
+  const opts={videoId:id,startSeconds:seek};
+  if(pending) player.loadVideoById(opts);
+  else player.cueVideoById(opts);
+}
+function resolveList() {
+  if(!ready || resolved || !source.list) return;
+  const ids=player.getPlaylist()||[];
+  if(!ids.length || !ids.every(valid)) return;
+  catalog=ids;
+  index=source.index>=0 && source.index<ids.length?source.index:Math.max(0,ids.indexOf(source.video));
+  select(ids[index]);
+}
+function onYouTubeIframeAPIReady(){
+  const vars={origin:location.origin,playsinline:1,controls:1,autoplay:0};
+  const config={width:'100%',height:'100%',playerVars:vars,events:{
+    onReady:({target})=>{
+      player=target;ready=true;
+      if (source.list) {
+        target.cuePlaylist({listType:'playlist',list:source.list,index:Math.max(0,source.index)});
+      } else select(source.video);
+    },
+    onStateChange:({data})=>{
+      if(!resolved) { resolveList();return; }
+      if(data===1) {started=true;ended=false;error='';}
+      if(data===0 && started) ended=true;
+    },
+    onAutoplayBlocked:()=>{pending=false;},
+    onError:({data})=>{error='YouTube '+data+' · Try another track or open YouTube.';}
+  }};
+  if(source.list) {vars.listType='playlist';vars.list=source.list;}
+  else config.videoId=source.video;
+  player=new YT.Player('video',config);
+}
+setTimeout(()=>{if(!resolved && !error) error='YouTube did not load. Check the link or open YouTube.';},18000);
+document.addEventListener('visibilitychange',()=>{
+  if (document.hidden) window.transport('pause');
+});
+window.transport=(cmd,arg)=>{
+  if(cmd==='pause'){pending=false;if(ready)player.pauseVideo();}
+  if(cmd==='play'){pending=true;if(ready&&resolved)player.playVideo();}
+  if(cmd==='seek'){seek=Math.max(0,arg);if(ready&&resolved)player.seekTo(seek,true);}
+  if(cmd==='state') {
+    resolveList();
+    const active=ready && resolved;
+    const value={
+      ready:!!active,
+      playing:!!active && player.getPlayerState()===1,completed:ended,
+      positionMs:active?Math.round((player.getCurrentTime()||0)*1000):0,
+      durationMs:active?Math.round((player.getDuration()||0)*1000):0,
+      catalog,index,names,error
+    };
+    catalog=null;
+    names={};
+    return value;
+  }
+  return {};
+};
+</script>
+<script src="https://www.youtube.com/iframe_api" onerror="error='Cannot reach YouTube.'"></script></body></html>

@@ -1,3 +1,4 @@
+import MediaPlayer
 import AVFoundation
 import CoreMotion
 import Flutter
@@ -14,6 +15,7 @@ import UniformTypeIdentifiers
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     let messenger = engineBridge.applicationRegistrar.messenger()
+    engineBridge.applicationRegistrar.register(InlineFactory(messenger), withId: "com.worldis391/inline")
     musicBridge.register(messenger: messenger)
     motionBridge.register(messenger: messenger)
   }
@@ -82,6 +84,139 @@ final class MusicBridge: NSObject, UIDocumentPickerDelegate, AVAudioPlayerDelega
   private var durationSeconds: Double = 0
   private var baseSeconds: Double = 0
   private var playing = false
+
+  // Advance in the native completion callback, even when Flutter's frame
+  // scheduler and polling timer are suspended by the lock screen.
+  private struct Slot {
+    let key: Int
+    let url: URL
+    let title: String
+    let artist: String
+  }
+  private var slots: [Slot] = []
+  private var activeKey: Int?
+  private var repeatMode = "off"
+  private var shuffle = false
+  private var baseVolume: Float = 1
+  private var targets: [(MPRemoteCommand, Any)] = []
+
+  private func configure(_ plan: [String: Any]?, starting: Bool) {
+    if starting {
+      if plan == nil { clearPlan() }
+      activeKey = plan?["key"] as? Int
+    }
+    repeatMode = plan?["repeat"] as? String ?? "off"
+    shuffle = plan?["shuffle"] as? Bool ?? false
+    baseVolume = (plan?["volume"] as? NSNumber)?.floatValue ?? volume
+    let rows = plan?["rows"] as? [[String: Any]] ?? []
+    slots = rows.compactMap { row in
+      guard let key = row["key"] as? Int, let raw = row["uri"] as? String,
+            let url = URL(string: raw) else { return nil }
+      return Slot(key: key, url: url, title: row["title"] as? String ?? "",
+                  artist: row["artist"] as? String ?? "")
+    }
+    if activeKey != nil {
+      installCommands()
+      publish()
+    }
+  }
+
+  private func publish() {
+    guard let slot = slots.first(where: { $0.key == activeKey }) else { return }
+    MPNowPlayingInfoCenter.default().nowPlayingInfo = [
+      MPMediaItemPropertyTitle: slot.title,
+      MPMediaItemPropertyArtist: slot.artist,
+      MPMediaItemPropertyPlaybackDuration: durationSeconds,
+      MPNowPlayingInfoPropertyElapsedPlaybackTime: positionSeconds(),
+      MPNowPlayingInfoPropertyPlaybackRate: playing ? 1.0 : 0.0
+    ]
+  }
+
+  private func installCommands() {
+    guard targets.isEmpty else { return }
+    let center = MPRemoteCommandCenter.shared()
+    func bind(_ command: MPRemoteCommand, _ action: @escaping (MusicBridge, MPRemoteCommandEvent) throws -> Void) {
+      let target = command.addTarget { [weak self] event in
+        DispatchQueue.main.async {
+          guard let self = self, self.activeKey != nil else { return }
+          do { try action(self, event) } catch { self.failure = error.localizedDescription }
+          self.publish()
+        }
+        return .success
+      }
+      targets.append((command, target))
+    }
+    bind(center.pauseCommand) { bridge, _ in bridge.pause() }
+    bind(center.playCommand) { bridge, _ in try bridge.resume() }
+    bind(center.togglePlayPauseCommand) { bridge, _ in
+      if bridge.playing { bridge.pause() } else { try bridge.resume() }
+    }
+    bind(center.changePlaybackPositionCommand) { bridge, event in
+      if let change = event as? MPChangePlaybackPositionCommand {
+        bridge.seek(toMilliseconds: Int(change.positionTime * 1000))
+      }
+    }
+    bind(center.nextTrackCommand) { bridge, _ in bridge.advance(manual: 1) }
+    bind(center.previousTrackCommand) { bridge, _ in
+      if bridge.positionSeconds() > 3 { bridge.seek(toMilliseconds: 0) }
+      else { bridge.advance(manual: -1) }
+    }
+  }
+
+  private func clearPlan() {
+    for (command, target) in targets { command.removeTarget(target) }
+    if !targets.isEmpty { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
+    targets.removeAll()
+    slots.removeAll()
+    activeKey = nil
+  }
+
+  private func advance(manual: Int? = nil) {
+    if manual == nil && !playing { return }
+    guard let index = slots.firstIndex(where: { $0.key == activeKey }) else {
+      playing = false
+      completedFlag = true
+      return
+    }
+    let next: Int
+    if manual == nil && repeatMode == "one" {
+      next = index
+    } else if shuffle && manual != -1 {
+      next = slots.indices.filter { $0 != index }.randomElement() ?? index
+    } else if let direction = manual {
+      next = (index + slots.count + direction) % slots.count
+    } else if index + 1 < slots.count {
+      next = index + 1
+    } else if repeatMode == "all" {
+      next = 0
+    } else {
+      playing = false
+      completedFlag = true
+      publish()
+      return
+    }
+    let item = slots[next]
+    // An online item needs the visible Flutter player.
+    guard item.url.isFileURL else {
+      pause()
+      handoff = item.key
+      publish()
+      return
+    }
+    do {
+      volume = baseVolume
+      try start(item.url, at: 0, autoplay: true)
+      activeKey = item.key
+    } catch {
+      playing = false
+      failure = "Next track: " + error.localizedDescription
+    }
+    publish()
+  }
+
+  private var handoff: Int?
+
+  deinit { clearPlan() }
   private var completedFlag = false
   private var volume: Float = 1
   private var eqEnabled = true
@@ -137,49 +272,48 @@ final class MusicBridge: NSObject, UIDocumentPickerDelegate, AVAudioPlayerDelega
         result(false)
         return
       }
-      let listening = args?["listening"] as? Bool == true
-      let screen: UIViewController
-      if let media = YouTubeMedia(url, queue: args?["queue"] as? [String] ?? []), media.playlist != "LL", media.playlist != "WL",
-         args?["website"] as? Bool != true {
-        let player = YouTubePlayerController(url: url, media: media, listening: listening)
-        let nav = UINavigationController(rootViewController: player)
-        nav.overrideUserInterfaceStyle = .dark
-        nav.navigationBar.tintColor = .white
-        nav.modalPresentationStyle = .fullScreen
-        screen = nav
-      } else {
-        screen = YouTubeDestination.browser(for: url)
-      }
+      let screen = YouTubeDestination.browser(for: url)
       pause()
       try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
       host.present(screen, animated: true)
       result(true)
+    case "queuePlan":
+      configure(call.arguments as? [String: Any], starting: false)
+      result(nil)
     case "play":
+      handoff = nil
       let args = call.arguments as? [String: Any]
       do {
         try play(uri: args?["uri"] as? String)
+        configure(args?["plan"] as? [String: Any], starting: true)
         result(true)
       } catch {
         teardownPlayer()
+        clearPlan()
         result(playerError("play", error))
       }
     case "pause":
       pause()
+      publish()
       result(nil)
     case "resume":
       do {
         try resume()
+        publish()
         result(true)
       } catch {
         playing = false
         result(playerError("resume", error))
       }
     case "stop":
+      clearPlan()
+      handoff = nil
       teardownPlayer()
       result(nil)
     case "seek":
       let ms = (call.arguments as? NSNumber)?.intValue ?? 0
       seek(toMilliseconds: ms)
+      publish()
       result(nil)
     case "state":
       result(stateMap())
@@ -511,17 +645,18 @@ final class MusicBridge: NSObject, UIDocumentPickerDelegate, AVAudioPlayerDelega
       completionCallbackType: .dataPlayedBack) { [weak self] _ in
       DispatchQueue.main.async {
         guard let self = self, token == self.generation else { return }
-        self.playing = false
-        self.completedFlag = true
+        self.advance()
       }
     }
   }
 
   func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
     guard player === direct else { return }
-    playing = false
-    completedFlag = flag
-    if !flag { failure = "Playback ended unexpectedly. Try reopening the track." }
+    if flag { advance() }
+    else {
+      playing = false
+      failure = "Playback ended unexpectedly. Try reopening the track."
+    }
   }
 
   func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
@@ -603,6 +738,8 @@ final class MusicBridge: NSObject, UIDocumentPickerDelegate, AVAudioPlayerDelega
       "completed": completedFlag,
       "output": usingGraph ? "eq" : "direct",
     ]
+    if let key = activeKey { snapshot["slot"] = key }
+    if let key = handoff { snapshot["handoff"] = key; handoff = nil }
     if let error = failure { snapshot["error"] = error }
     failure = nil
     completedFlag = false
@@ -642,299 +779,86 @@ enum YouTubeDestination {
   }
 }
 
-/// Only the validated identifiers below reach the official IFrame player.
-/// The signed-in YouTube site is always available as a playback alternative.
-struct YouTubeMedia {
-  let video: String?
-  let playlist: String?
-  let index: Int?
-  let seconds: Int
+// The only script calls run against our own document. YouTube lives in
+// a cross-origin iframe and is controlled through its public Player API.
+final class InlineFactory: NSObject, FlutterPlatformViewFactory {
+  let messenger: FlutterBinaryMessenger
+  init(_ messenger: FlutterBinaryMessenger) { self.messenger = messenger }
 
-  let queue: [String]
-
-  init?(_ url: URL, queue: [String] = []) {
-    guard url.host == "www.youtube.com", url.scheme == "https",
-          url.path == "/watch" || url.path == "/playlist" else { return nil }
-    let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-    func value(_ name: String) -> String? {
-      params.first { $0.name == name }?.value
-    }
-    if let v = value("v"), v.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) == nil { return nil }
-    if let list = value("list"), list.range(of: "^[A-Za-z0-9_-]{2,128}$", options: .regularExpression) == nil { return nil }
-    video = value("v")
-    playlist = value("list")
-    guard video != nil || playlist != nil else { return nil }
-    if !queue.isEmpty {
-      guard let selected = video, playlist == nil, queue.contains(selected),
-            queue.allSatisfy({ $0.utf8.count == 11 && $0.range(of: "^[A-Za-z0-9_-]{11}$",
-              options: .regularExpression) != nil }) else { return nil }
-    }
-    self.queue = queue
-    if let i = Int(value("index") ?? ""), (1...999999).contains(i) {
-      index = i - 1
-    } else {
-      index = nil
-    }
-    var total = 0, number = 0
-    for c in (value("t") ?? "").prefix(18) {
-      if let digit = c.wholeNumberValue {
-        number = min(604800, number * 10 + digit)
-      } else {
-        total += number * (c == "h" ? 3600 : c == "m" ? 60 : 1)
-        number = 0
-      }
-    }
-    seconds = min(total + number, 604800)
+  func createArgsCodec() -> (FlutterMessageCodec & NSObjectProtocol)? {
+    FlutterStandardMessageCodec.sharedInstance()
   }
 
-  /// Never use a target URL supplied by web content. Retain this player's list.
-  func continuationURL(_ request: URL) -> URL? {
-    guard request.scheme == "liquid-player", request.host == "screen-off" else { return nil }
-    let items = URLComponents(url: request, resolvingAgainstBaseURL: false)?.queryItems ?? []
-    func value(_ key: String) -> String? { items.first { $0.name == key }?.value }
-    guard let id = value("v") ?? video, id.utf8.count == 11,
-          id.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil,
-          playlist != nil || queue.contains(id) || id == video else { return nil }
-    var target = URLComponents()
-    target.scheme = "https"
-    target.host = "www.youtube.com"
-    target.path = "/watch"
-    var args = [URLQueryItem(name: "v", value: id)]
-    if let playlist = playlist {
-      args.append(URLQueryItem(name: "list", value: playlist))
-      if let i = Int(value("index") ?? ""), (1...999999).contains(i) {
-        args.append(URLQueryItem(name: "index", value: String(i)))
-      }
-    }
-    if let t = Int(value("t") ?? ""), (1...604800).contains(t) {
-      args.append(URLQueryItem(name: "t", value: String(t)))
-    }
-    target.queryItems = args
-    return target.url
-  }
-
-  func document(origin: String) throws -> String {
-    var vars: [String: Any] = [
-      "autoplay": 1, "controls": 1, "playsinline": 1, "start": seconds, "origin": origin
-    ]
-    if let list = playlist {
-      vars["listType"] = "playlist"
-      vars["list"] = list
-      if let index = index { vars["index"] = index }
-    }
-    var options: [String: Any] = ["width": "100%", "height": "100%", "playerVars": vars]
-    if let id = video { options["videoId"] = id }
-    if !queue.isEmpty { options["queue"] = queue }
-    let encoded = try JSONSerialization.data(withJSONObject: options)
-    let config = String(decoding: encoded, as: UTF8.self)
-    let asset = "assets/youtube_player.html"
-    let key = FlutterDartProject.lookupKey(forAsset: asset)
-    let file = Bundle.main.url(forResource: key, withExtension: nil) ??
-      Bundle.main.bundleURL.appendingPathComponent("Frameworks/App.framework/flutter_assets/" + asset)
-    let template = try String(contentsOf: file, encoding: .utf8)
-    return template.replacingOccurrences(of: "__PLAYER_OPTIONS__", with: config)
+  func create(withFrame frame: CGRect, viewIdentifier viewId: Int64,
+              arguments args: Any?) -> FlutterPlatformView {
+    InlineVideo(frame, id: viewId, messenger: messenger, source: args)
   }
 }
 
-final class YouTubePlayerController: UIViewController, WKNavigationDelegate {
-  private let url: URL
-  private let media: YouTubeMedia
-  private var webView: WKWebView?
-  private var leaving = false
-  private var listening: Bool
-  private var activeURL: URL
-  private var ownsSession = false
+final class InlineVideo: NSObject, FlutterPlatformView, WKNavigationDelegate {
+  private let web: WKWebView
+  private let channel: FlutterMethodChannel
+  private var loadError: String?
 
-  init(url: URL, media: YouTubeMedia, listening: Bool = false) {
-    self.listening = listening
-    self.activeURL = url
-    self.url = url
-    self.media = media
-    super.init(nibName: nil, bundle: nil)
+  static func document(_ source: Any) throws -> String {
+    let url = Bundle.main.bundleURL.appendingPathComponent(
+      "Frameworks/App.framework/flutter_assets/assets/inline_player.html")
+    let template = try String(contentsOf: url, encoding: .utf8)
+    let json = try JSONSerialization.data(withJSONObject: source)
+    let value = String(decoding: json, as: UTF8.self).replacingOccurrences(of: "<", with: "\\u003c")
+    return template.replacingOccurrences(of: "__SOURCE__", with: value)
   }
 
-  required init?(coder: NSCoder) { return nil }
-
-  override func viewDidLoad() {
-    super.viewDidLoad()
-    title = !media.queue.isEmpty ? "Saved videos" : (media.playlist == nil ? "YouTube" : "YouTube playlist")
-    view.backgroundColor = UIColor(red: 0.075, green: 0.047, blue: 0.15, alpha: 1)
-    navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done,
-      target: self, action: #selector(close))
-    navigationItem.rightBarButtonItem = UIBarButtonItem(title: "YouTube site",
-      style: .plain, target: self, action: #selector(useSite))
-    if listening { showListeningPage(url) }
-    else { showEmbeddedPlayer() }
-  }
-
-  static func listeningConfiguration() -> WKWebViewConfiguration {
+  init(_ frame: CGRect, id: Int64, messenger: FlutterBinaryMessenger, source: Any?) {
     let config = WKWebViewConfiguration()
     config.allowsInlineMediaPlayback = true
-    config.allowsPictureInPictureMediaPlayback = true
-    config.allowsAirPlayForMediaPlayback = true
-    config.websiteDataStore = .default()
+    config.allowsPictureInPictureMediaPlayback = false
     config.mediaTypesRequiringUserActionForPlayback = []
-    if #available(iOS 16.0, *) { config.preferences.isElementFullscreenEnabled = true }
-    return config
-  }
-
-  private func attach(_ configuration: WKWebViewConfiguration) -> WKWebView {
-    let player = WKWebView(frame: .zero, configuration: configuration)
-    player.isOpaque = false
-    player.navigationDelegate = self
-    player.translatesAutoresizingMaskIntoConstraints = false
-    view.addSubview(player)
-    NSLayoutConstraint.activate([
-      player.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-      player.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
-      player.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
-      player.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
-    ])
-    webView = player
-    return player
-  }
-
-  // Keep the normal YouTube watch page and its media controls in the app.
-  // WebKit and the website decide whether that media can continue on lock.
-  private func showListeningPage(_ link: URL) {
-    guard !leaving, YouTubeDestination.validate(link.absoluteString) != nil,
-          YouTubeMedia(link) != nil else { return }
-    releasePlayer()
-    activeURL = link
-    listening = true
-    title = "Listening mode"
-    navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Player", style: .plain,
-      target: self, action: #selector(returnToPlayer))
-    let player = attach(Self.listeningConfiguration())
-    player.allowsBackForwardNavigationGestures = true
+    web = WKWebView(frame: frame, configuration: config)
+    channel = FlutterMethodChannel(name: "com.worldis391/inline/\(id)", binaryMessenger: messenger)
+    super.init()
+    web.navigationDelegate = self
+    web.scrollView.isScrollEnabled = false
+    web.isOpaque = false
+    web.backgroundColor = .black
     do {
-      try Self.activateListeningAudio()
-      ownsSession = true
-    } catch {
-      let e = error as NSError
-      let warning = UIAlertController(title: "Audio session unavailable",
-        message: "\(e.domain) \(e.code). \(e.localizedDescription)", preferredStyle: .alert)
-      warning.addAction(UIAlertAction(title: "OK", style: .default))
-      DispatchQueue.main.async { [weak self] in self?.present(warning, animated: true) }
-    }
-    player.load(URLRequest(url: link))
-  }
-
-  static func activateListeningAudio() throws {
-    let audio = AVAudioSession.sharedInstance()
-    try audio.setCategory(.playback, mode: .moviePlayback)
-    try audio.setActive(true)
-  }
-
-  @objc private func returnToPlayer() {
-    guard !leaving else { return }
-    releasePlayer()
-    listening = false
-    title = media.playlist == nil ? "YouTube" : "YouTube playlist"
-    navigationItem.rightBarButtonItem = UIBarButtonItem(title: "YouTube site",
-      style: .plain, target: self, action: #selector(useSite))
-    showEmbeddedPlayer()
-  }
-
-  private func showEmbeddedPlayer() {
-    let configuration = WKWebViewConfiguration()
-    configuration.allowsInlineMediaPlayback = true
-    configuration.mediaTypesRequiringUserActionForPlayback = []
-    configuration.allowsPictureInPictureMediaPlayback = false
-    let player = attach(configuration)
-    guard let id = Bundle.main.bundleIdentifier?.lowercased(),
-          let origin = URL(string: "https://" + id),
-          let html = try? media.document(origin: origin.absoluteString) else {
-      DispatchQueue.main.async { [weak self] in self?.useSite() }
-      return
-    }
-    player.loadHTMLString(html, baseURL: origin)
-  }
-
-  private func releasePlayer() {
-    webView?.pauseAllMediaPlayback(completionHandler: nil)
-    webView?.navigationDelegate = nil
-    webView?.stopLoading()
-    webView?.removeFromSuperview()
-    webView = nil
-    if ownsSession {
-      ownsSession = false
-      try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-    }
-  }
-
-  @objc private func close() {
-    leaving = true
-    releasePlayer()
-    dismiss(animated: true)
-  }
-
-  @objc private func useSite() {
-    guard !leaving, let host = navigationController?.presentingViewController else { return }
-    leaving = true
-    releasePlayer()
-    let site = YouTubeDestination.browser(for: activeURL)
-    dismiss(animated: false) { host.present(site, animated: false) }
-  }
-
-  func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
-               decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-    if listening {
-      guard let destination = action.request.url else { decisionHandler(.cancel); return }
-      if action.targetFrame?.isMainFrame != false {
-        guard destination.scheme == "https", let host = destination.host,
-              host == "youtube.com" || host.hasSuffix(".youtube.com") || host == "youtu.be" else {
-          decisionHandler(.cancel)
-          if destination.host == "accounts.google.com" { useSite() }
-          return
-        }
-        if action.targetFrame == nil {
-          decisionHandler(.cancel)
-          webView.load(URLRequest(url: destination))
-          return
-        }
+      let html = try Self.document(source ?? [:])
+      let origin = (Bundle.main.bundleIdentifier ?? "com.worldis391.liquidGlassPlayer").lowercased()
+      web.loadHTMLString(html, baseURL: URL(string: "https://\(origin)/"))
+    } catch { loadError = error.localizedDescription }
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard let self = self else { result(nil); return }
+      guard ["play", "pause", "seek", "state"].contains(call.method) else {
+        result(FlutterMethodNotImplemented); return
       }
-      decisionHandler(.allow)
-      return
+      if let message = self.loadError {
+        result(FlutterError(code: "inline", message: message, details: nil)); return
+      }
+      let x = (call.arguments as? NSNumber)?.doubleValue ?? 0
+      let command = "window.transport && window.transport('\(call.method)',\(x.isFinite ? x : 0))"
+      self.web.evaluateJavaScript(command) { value, error in
+        if let error = error {
+          result(FlutterError(code: "video", message: error.localizedDescription, details: nil))
+        } else { result(value) }
+      }
     }
-    if let request = action.request.url, request.scheme == "liquid-player", request.host == "screen-off" {
-      decisionHandler(.cancel)
-      guard action.sourceFrame.isMainFrame, action.targetFrame?.isMainFrame == true, !leaving else { return }
-      let link = media.continuationURL(request) ?? url
-      DispatchQueue.main.async { [weak self] in self?.showListeningPage(link) }
-      return
-    }
-    if action.request.url?.scheme == "liquid-player" ||
-       (action.targetFrame?.isMainFrame != false && action.navigationType == .linkActivated) {
-      decisionHandler(.cancel)
-      DispatchQueue.main.async { [weak self] in self?.useSite() }
-      return
-    }
-    decisionHandler(.allow)
   }
 
-  func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
-               withError error: Error) {
-    let e = error as NSError
-    guard e.code != NSURLErrorCancelled, !leaving, webView === self.webView else { return }
-    let dialog = UIAlertController(title: "YouTube could not load",
-      message: "\(e.domain) \(e.code). \(e.localizedDescription)", preferredStyle: .alert)
-    dialog.addAction(UIAlertAction(title: "Retry", style: .default) { [weak self] _ in
-      guard let self = self else { return }
-      if self.listening { self.showListeningPage(self.activeURL) }
-      else { self.returnToPlayer() }
-    })
-    dialog.addAction(UIAlertAction(title: "Done", style: .cancel) { [weak self] _ in self?.close() })
-    present(dialog, animated: true)
+  func view() -> UIView { web }
+
+  func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+               decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+    let replacingPage = navigationAction.targetFrame?.isMainFrame == true && webView.url != nil
+    decisionHandler(replacingPage && navigationAction.navigationType != .other ? .cancel : .allow)
   }
 
-  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { useSite() }
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    loadError = "Video stopped. Tap Retry to reconnect."
+  }
 
-  override func viewWillDisappear(_ animated: Bool) {
-    super.viewWillDisappear(animated)
-    if isBeingDismissed || navigationController?.isBeingDismissed == true {
-      leaving = true
-      releasePlayer()
-    }
+  deinit {
+    channel.setMethodCallHandler(nil)
+    web.stopLoading()
+    web.navigationDelegate = nil
   }
 }

@@ -214,15 +214,6 @@ class _YouTubeTabState extends State<YouTubeTab> {
               },
             ),
             SettingRow(
-              title: 'Listening mode',
-              subtitle: 'Built-in player · Screen-off support varies',
-              icon: Icons.lock_outline_rounded,
-              onTap: () {
-                _focus.unfocus();
-                launchYouTube(context, media, listening: true);
-              },
-            ),
-            SettingRow(
               title: 'Play on the YouTube site',
               subtitle: 'For private videos and playlists',
               icon: Icons.account_circle_outlined,

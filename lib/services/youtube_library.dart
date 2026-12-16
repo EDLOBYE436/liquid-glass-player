@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 
+import '../models/track.dart';
 import 'bridge.dart';
 import 'youtube_links.dart';
 
@@ -17,6 +18,8 @@ class SavedYouTube {
   final String? coverId;
   String? get list => url.queryParameters['list'];
   String? get video => url.queryParameters['v'];
+  Track get track => Track.youtube(url,
+      title: title, artist: list == null ? 'YouTube' : 'YouTube playlist');
   bool get isPlaylist => list != null;
 
   static SavedYouTube parse(String text, {String? name, String? cover}) {
@@ -86,6 +89,39 @@ class YouTubeLibrary extends ChangeNotifier {
   YouTubeLibrary({this.describe = describeYouTube});
   final Future<SavedYouTube> Function(SavedYouTube) describe;
   List<SavedYouTube> _items = const [];
+  Map<String, List<String>> _links = {};
+  List<Track> get homeTracks => _items.reversed.map((e) => e.track).toList();
+  List<String> keysFor(SavedYouTube item) =>
+      List.unmodifiable(_links[item.list] ?? const []);
+  List<Track> linked(String? list, List<Track> tracks) {
+    final keys = _links[list];
+    if (keys == null) return const [];
+    final lookup = {for (final t in tracks) t.localKey: t};
+    return keys.map((k) => lookup[k]).whereType<Track>().toList();
+  }
+
+  Future<bool> linkFiles(SavedYouTube item, List<String> keys) async {
+    if (_busy || !_ready || !contains(item) || item.list == null) return false;
+    _error = null;
+    _setBusy(true);
+    try {
+      final next = {..._links};
+      if (keys.isEmpty) {
+        next.remove(item.list);
+      } else {
+        next[item.list!] = keys.toList();
+      }
+      return await _write(_items,
+          screenOff: keys.isNotEmpty || (_screenOff && next.isNotEmpty),
+          links: next);
+    } on Exception {
+      _error = 'Could not save the selected files.';
+      return false;
+    } finally {
+      _setBusy(false);
+    }
+  }
+
   bool _screenOff = false;
   bool get screenOff => _screenOff;
   bool _ready = false;
@@ -130,6 +166,15 @@ class YouTubeLibrary extends ChangeNotifier {
         }
       }
       _items = entries.values.toList();
+      final links = record is Map ? record['local'] : null;
+      if (links is Map) {
+        for (final item in playlists) {
+          final keys = links[item.list];
+          if (keys is List) {
+            _links[item.list!] = keys.whereType<String>().toList();
+          }
+        }
+      }
       _ready = true;
     } on Exception {
       _error = 'Could not read your playlists. Try again.';
@@ -152,13 +197,18 @@ class YouTubeLibrary extends ChangeNotifier {
     }
   }
 
-  Future<bool> _write(List<SavedYouTube> next, {bool? screenOff}) async {
+  Future<bool> _write(List<SavedYouTube> next,
+      {bool? screenOff, Map<String, List<String>>? links}) async {
+    final valid = next.map((e) => e.list).toSet();
+    final updated = {...(links ?? _links)}
+      ..removeWhere((key, _) => !valid.contains(key));
     final preference = screenOff ?? _screenOff;
     final saved = await kMusicChannel.invokeMethod<bool>('writeYouTubeLibrary',
-        jsonEncode({'items': next, 'screenOff': preference}));
+        jsonEncode({'items': next, 'screenOff': preference, 'local': updated}));
     if (saved != true) {
       throw const FileSystemException('Could not save playlists.');
     }
+    _links = updated;
     _items = next;
     _screenOff = preference;
     return true;

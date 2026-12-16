@@ -17,6 +17,8 @@ class PlaybackState {
     required this.duration,
     required this.completed,
     this.error,
+    this.slot,
+    this.handoff,
   });
 
   final bool playing;
@@ -24,6 +26,7 @@ class PlaybackState {
   final Duration duration;
   final bool completed;
   final String? error;
+  final int? slot, handoff;
 }
 
 /// Thin, failure-tolerant wrapper around the native audio player.
@@ -34,12 +37,13 @@ class PlaybackState {
 class PlaybackBridge {
   const PlaybackBridge();
 
-  Future<bool> play(String uri, {String? id}) async {
+  Future<bool> play(String uri, {String? id, Map<String, Object>? plan}) async {
     try {
       final ok =
           await kMusicChannel.invokeMethod<bool>('play', <String, Object?>{
         'uri': uri,
         'id': id,
+        if (plan != null) 'plan': plan,
       });
       return ok ?? false;
     } on MissingPluginException {
@@ -47,6 +51,7 @@ class PlaybackBridge {
     }
   }
 
+  Future<void> queuePlan(Map<String, Object> plan) => _fire('queuePlan', plan);
   Future<void> pause() => _fire('pause');
   Future<void> resume() async {
     await kMusicChannel.invokeMethod<Object?>('resume');
@@ -81,17 +86,12 @@ class PlaybackBridge {
           'setEq', <String, Object?>{'enabled': enabled, 'levels': millibels});
 
   /// A successful handoff says nothing about the user's Google account.
-  Future<bool> openYouTube(String url,
-      {bool website = false,
-      bool listening = false,
-      List<String> queue = const []}) async {
+  Future<bool> openYouTube(String url, {bool website = true}) async {
     try {
       final ok = await kMusicChannel
           .invokeMethod<bool>('openYouTube', <String, Object?>{
         'url': url,
         'website': website,
-        if (listening) 'listening': true,
-        if (queue.isNotEmpty) 'queue': queue
       });
       return ok ?? false;
     } on PlatformException {
@@ -113,6 +113,8 @@ class PlaybackBridge {
             Duration(milliseconds: (map['durationMs'] as num?)?.toInt() ?? 0),
         completed: map['completed'] == true,
         error: map['error'] as String?,
+        slot: map['slot'] as int?,
+        handoff: map['handoff'] as int?,
       );
     } on PlatformException {
       return null;
