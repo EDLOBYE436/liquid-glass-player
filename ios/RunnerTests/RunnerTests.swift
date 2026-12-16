@@ -98,6 +98,20 @@ final class RunnerTests: XCTestCase {
     XCTAssertNil(YouTubeMedia(url, queue: [queue[0]]))
   }
 
+  func testScreenOffPreservesPlaylistAndPlaybackPosition() throws {
+    let url = try XCTUnwrap(URL(string: "https://www.youtube.com/playlist?list=PLexample"))
+    let media = try XCTUnwrap(YouTubeMedia(url))
+    let request = try XCTUnwrap(URL(string: "liquid-player://screen-off?v=M7lc1UVf-VE&index=4&t=83&list=PLother"))
+    let link = try XCTUnwrap(media.continuationURL(request))
+    XCTAssertEqual(link.absoluteString,"https://www.youtube.com/watch?v=M7lc1UVf-VE&list=PLexample&index=4&t=83")
+    let brave = try XCTUnwrap(YouTubeDestination.brave(link))
+    XCTAssertEqual(brave.scheme, "brave")
+    XCTAssertEqual(brave.host, "open-url")
+    XCTAssertEqual(URLComponents(url: brave, resolvingAgainstBaseURL: false)?.queryItems?.first?.value, link.absoluteString)
+    XCTAssertNil(YouTubeDestination.brave(try XCTUnwrap(URL(string: "https://example.com/watch?v=M7lc1UVf-VE"))))
+    XCTAssertNil(media.continuationURL(try XCTUnwrap(URL(string: "liquid-player://screen-off?v=bad"))))
+  }
+
   func testPlayerAndAccountDestinations() throws {
     let url = try XCTUnwrap(YouTubeDestination.validate(
       "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLabc&index=4&t=1m25s"))

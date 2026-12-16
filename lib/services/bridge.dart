@@ -82,12 +82,15 @@ class PlaybackBridge {
 
   /// A successful handoff says nothing about the user's Google account.
   Future<bool> openYouTube(String url,
-      {bool website = false, List<String> queue = const []}) async {
+      {bool website = false,
+      bool useBrave = false,
+      List<String> queue = const []}) async {
     try {
-      final ok = await kMusicChannel.invokeMethod<bool>(
-          'openYouTube', <String, Object?>{
+      final ok = await kMusicChannel
+          .invokeMethod<bool>('openYouTube', <String, Object?>{
         'url': url,
         'website': website,
+        if (useBrave) 'useBrave': true,
         if (queue.isNotEmpty) 'queue': queue
       });
       return ok ?? false;

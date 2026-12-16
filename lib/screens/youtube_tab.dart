@@ -214,6 +214,15 @@ class _YouTubeTabState extends State<YouTubeTab> {
               },
             ),
             SettingRow(
+              title: 'Open in Brave',
+              subtitle: 'Screen-off listening',
+              icon: Icons.lock_outline_rounded,
+              onTap: () {
+                _focus.unfocus();
+                launchYouTube(context, media, useBrave: true);
+              },
+            ),
+            SettingRow(
               title: 'Play on the YouTube site',
               subtitle: 'For private videos and playlists',
               icon: Icons.account_circle_outlined,

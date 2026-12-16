@@ -25,7 +25,9 @@ class AccountsService extends ChangeNotifier {
   List<String> get recentSearches => List.unmodifiable(_recentSearches);
 
   Future<bool> open(Uri uri,
-      {bool website = false, List<String> queue = const []}) async {
+      {bool website = false,
+      bool useBrave = false,
+      List<String> queue = const []}) async {
     if (_busy ||
         uri.scheme != 'https' ||
         (uri.authority != YouTubeLinks.host && uri != YouTubeLinks.register)) {
@@ -34,7 +36,7 @@ class AccountsService extends ChangeNotifier {
     _busy = true;
     try {
       return await _bridge.openYouTube(uri.toString(),
-          website: website, queue: queue);
+          website: website, useBrave: useBrave, queue: queue);
     } finally {
       _busy = false;
     }

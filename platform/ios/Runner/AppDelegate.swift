@@ -128,6 +128,12 @@ final class MusicBridge: NSObject, UIDocumentPickerDelegate, AVAudioPlayerDelega
       }
       UserDefaults.standard.set(data, forKey: "liquid.youtube.library.v1")
       result(true)
+    case "openBraveStore":
+      guard let store = URL(string: "https://apps.apple.com/app/id1052879175") else {
+        result(false)
+        return
+      }
+      UIApplication.shared.open(store, options: [:]) { result($0) }
     case "openYouTube":
       let args = call.arguments as? [String: Any]
       guard let raw = args?["url"] as? String, let url = YouTubeDestination.validate(raw),
@@ -135,6 +141,20 @@ final class MusicBridge: NSObject, UIDocumentPickerDelegate, AVAudioPlayerDelega
               .flatMap({ $0.windows }).first(where: { $0.isKeyWindow })?.rootViewController,
             host.presentedViewController == nil else {
         result(false)
+        return
+      }
+      if args?["useBrave"] as? Bool == true {
+        guard let destination = YouTubeDestination.brave(url) else {
+          result(false)
+          return
+        }
+        UIApplication.shared.open(destination, options: [:]) { [weak self] opened in
+          if opened {
+            self?.pause()
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+          }
+          result(opened)
+        }
         return
       }
       let screen: UIViewController
@@ -631,6 +651,13 @@ enum YouTubeDestination {
     }
   }
 
+  static func brave(_ url: URL) -> URL? {
+    guard validate(url.absoluteString) != nil, YouTubeMedia(url) != nil,
+          let encoded = url.absoluteString.addingPercentEncoding(withAllowedCharacters: .alphanumerics)
+          else { return nil }
+    return URL(string: "brave://open-url?url=" + encoded)
+  }
+
   static func browser(for url: URL) -> SFSafariViewController {
     let browser = SFSafariViewController(url: url)
     browser.preferredBarTintColor = UIColor(red: 0.08, green: 0.05, blue: 0.16, alpha: 1)
@@ -684,6 +711,32 @@ struct YouTubeMedia {
       }
     }
     seconds = min(total + number, 604800)
+  }
+
+  /// Never use a target URL supplied by web content. Retain this player's list.
+  func continuationURL(_ request: URL) -> URL? {
+    guard request.scheme == "liquid-player", request.host == "screen-off" else { return nil }
+    let items = URLComponents(url: request, resolvingAgainstBaseURL: false)?.queryItems ?? []
+    func value(_ key: String) -> String? { items.first { $0.name == key }?.value }
+    guard let id = value("v") ?? video, id.utf8.count == 11,
+          id.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil,
+          playlist != nil || queue.contains(id) || id == video else { return nil }
+    var target = URLComponents()
+    target.scheme = "https"
+    target.host = "www.youtube.com"
+    target.path = "/watch"
+    var args = [URLQueryItem(name: "v", value: id)]
+    if let playlist = playlist {
+      args.append(URLQueryItem(name: "list", value: playlist))
+      if let i = Int(value("index") ?? ""), (1...999999).contains(i) {
+        args.append(URLQueryItem(name: "index", value: String(i)))
+      }
+    }
+    if let t = Int(value("t") ?? ""), (1...604800).contains(t) {
+      args.append(URLQueryItem(name: "t", value: String(t)))
+    }
+    target.queryItems = args
+    return target.url
   }
 
   func document(origin: String) throws -> String {
@@ -779,6 +832,16 @@ final class YouTubePlayerController: UIViewController, WKNavigationDelegate {
 
   func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+    if let request = action.request.url, request.scheme == "liquid-player", request.host == "screen-off" {
+      decisionHandler(.cancel)
+      guard action.sourceFrame.isMainFrame, action.targetFrame?.isMainFrame == true, !leaving,
+            let dest = YouTubeDestination.brave(media.continuationURL(request) ?? url) else { return }
+      UIApplication.shared.open(dest, options: [:]) { [weak self] opened in
+        if opened { self?.close() }
+        else { self?.webView?.evaluateJavaScript("noBrave()", completionHandler: nil) }
+      }
+      return
+    }
     if action.request.url?.scheme == "liquid-player" ||
        (action.targetFrame?.isMainFrame != false && action.navigationType == .linkActivated) {
       decisionHandler(.cancel)

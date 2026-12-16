@@ -86,6 +86,8 @@ class YouTubeLibrary extends ChangeNotifier {
   YouTubeLibrary({this.describe = describeYouTube});
   final Future<SavedYouTube> Function(SavedYouTube) describe;
   List<SavedYouTube> _items = const [];
+  bool _screenOff = false;
+  bool get screenOff => _screenOff;
   bool _ready = false;
   bool _busy = false;
   bool _disposed = false;
@@ -112,7 +114,9 @@ class YouTubeLibrary extends ChangeNotifier {
     try {
       final raw =
           await kMusicChannel.invokeMethod<String>('readYouTubeLibrary');
-      final data = raw == null ? [] : jsonDecode(raw);
+      final record = raw == null ? [] : jsonDecode(raw);
+      final data = record is Map ? record['items'] : record;
+      _screenOff = record is Map && record['screenOff'] == true;
       if (data is! List) throw const FormatException();
       final entries = <Uri, SavedYouTube>{};
       for (final row in data) {
@@ -134,13 +138,29 @@ class YouTubeLibrary extends ChangeNotifier {
     }
   }
 
-  Future<bool> _write(List<SavedYouTube> next) async {
-    final saved = await kMusicChannel.invokeMethod<bool>(
-        'writeYouTubeLibrary', jsonEncode(next));
+  Future<bool> setScreenOff(bool enabled) async {
+    if (!_ready || _busy) return false;
+    _setBusy(true);
+    _error = null;
+    try {
+      return await _write(_items, screenOff: enabled);
+    } on Exception {
+      _error = 'Could not save the playback setting.';
+      return false;
+    } finally {
+      _setBusy(false);
+    }
+  }
+
+  Future<bool> _write(List<SavedYouTube> next, {bool? screenOff}) async {
+    final preference = screenOff ?? _screenOff;
+    final saved = await kMusicChannel.invokeMethod<bool>('writeYouTubeLibrary',
+        jsonEncode({'items': next, 'screenOff': preference}));
     if (saved != true) {
       throw const FileSystemException('Could not save playlists.');
     }
     _items = next;
+    _screenOff = preference;
     return true;
   }
 

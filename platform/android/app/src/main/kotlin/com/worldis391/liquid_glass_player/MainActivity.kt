@@ -96,9 +96,20 @@ class MainActivity : FlutterActivity() {
                             result.success(true)
                         }
                     }
+                    "openBraveStore" -> {
+                        result.success(runCatching {
+                            startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(
+                                "https://play.google.com/store/apps/details?id=com.brave.browser")))
+                            true
+                        }.getOrDefault(false))
+                    }
                     "openYouTube" -> {
                         val args = call.arguments as? Map<*, *>
                         val url = args?.get("url") as? String ?: ""
+                        if (args?.get("useBrave") == true) {
+                            result.success(openBrave(Uri.parse(url)))
+                            return@setMethodCallHandler
+                        }
                         val queue = (args?.get("queue") as? List<*>)?.filterIsInstance<String>().orEmpty()
                         val embedded = args?.get("website") != true &&
                             runCatching { showPlaylist(url, queue) }.getOrDefault(false)
@@ -129,6 +140,15 @@ class MainActivity : FlutterActivity() {
                     motionSink = null
                 }
             })
+    }
+
+    private fun openBrave(uri: Uri): Boolean {
+        if (uri.scheme != "https" || uri.authority != "www.youtube.com" ||
+            uri.path !in setOf("/watch", "/playlist")) return false
+        return runCatching {
+            startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage("com.brave.browser"))
+            true
+        }.getOrDefault(false)
     }
 
     @android.annotation.SuppressLint("SetJavaScriptEnabled")
@@ -206,6 +226,29 @@ class MainActivity : FlutterActivity() {
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     if (!request.isForMainFrame) return false
+                    val message = request.url
+                    if (message.scheme == "liquid-player" && message.host == "screen-off") {
+                        val id = message.getQueryParameter("v") ?: video
+                        val link = if (id != null && validId.matches(id) &&
+                            (list != null || id == video || id in queue)) {
+                            val target = Uri.parse("https://www.youtube.com/watch").buildUpon()
+                                .appendQueryParameter("v", id)
+                            if (list != null) {
+                                target.appendQueryParameter("list", list)
+                                message.getQueryParameter("index")?.toIntOrNull()?.takeIf { it in 1..999999 }
+                                    ?.let { target.appendQueryParameter("index", it.toString()) }
+                            }
+                            message.getQueryParameter("t")?.toIntOrNull()?.takeIf { it in 1..604800 }
+                                ?.let { target.appendQueryParameter("t", it.toString()) }
+                            target.build()
+                        } else uri
+                        view.post {
+                            if (dialog.isShowing) {
+                                if (openBrave(link)) dialog.dismiss() else view.evaluateJavascript("noBrave()", null)
+                            }
+                        }
+                        return true
+                    }
                     if (request.url.scheme == "liquid-player" || request.hasGesture()) {
                         view.post { website() }
                         return true

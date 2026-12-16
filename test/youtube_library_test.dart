@@ -67,7 +67,7 @@ void main() {
     expect(library.count, 1);
     expect(storage, isNot(contains('omitted')));
     expect(await library.update(item, newTitle: 'My mix'), isTrue);
-    final data = jsonDecode(storage!) as List;
+    final data = jsonDecode(storage!)['items'] as List;
     data.add({'url': 'https://example.com/watch?v=M7lc1UVf-VE'});
     storage = jsonEncode(data);
     library.dispose();
@@ -77,7 +77,7 @@ void main() {
     expect(fresh.playlists.single.url.toString(), canonical);
     expect(fresh.videos, isEmpty);
     expect(await fresh.update(fresh.playlists.single), isTrue);
-    expect(storage, '[]');
+    expect(jsonDecode(storage!)['items'], isEmpty);
     fresh.dispose();
   });
   test(
@@ -99,6 +99,24 @@ void main() {
     expect(fresh.playlists, isEmpty);
     fresh.dispose();
   });
+  test('screen-off preference survives restarts, updates and write errors',
+      () async {
+    final first = store();
+    await first.load();
+    expect(first.screenOff, isFalse);
+    expect(await first.setScreenOff(true), isTrue);
+    await first.add(SavedYouTube.parse(canonical));
+    first.dispose();
+    final next = store();
+    await next.load();
+    expect(next.screenOff, isTrue);
+    expect(next.playlists.single.list, 'PLabc123');
+    allowSave = false;
+    expect(await next.setScreenOff(false), isFalse);
+    expect(next.screenOff, isTrue);
+    next.dispose();
+  });
+
   test('unsupported and broken links never enter the store', () {
     for (final s in [
       'hello',
@@ -174,6 +192,24 @@ void main() {
     await wait(t);
     expect(launches.last['url'], contains('dQw4w9WgXcQ'));
     expect(launches.last['queue'], launches.first['queue']);
+    await t.pumpWidget(const SizedBox.shrink());
+    await wait(t, 2);
+  });
+
+  testWidgets(
+      'screen-off mode opens a real playlist in Brave and preserves the URL',
+      (t) async {
+    storage = jsonEncode({
+      'screenOff': true,
+      'items': [SavedYouTube.parse(playlist, name: 'Focus mix')]
+    });
+    await boot(t);
+    await tap(t, 'Library');
+    await tap(t, 'YouTube playlists');
+    await tap(t, 'Focus mix');
+    expect(launches.single['useBrave'], true);
+    expect(launches.single['url'], canonical);
+    expect(launches.single['website'], false);
     await t.pumpWidget(const SizedBox.shrink());
     await wait(t, 2);
   });
