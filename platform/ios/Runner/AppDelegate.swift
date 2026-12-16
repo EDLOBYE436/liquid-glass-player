@@ -152,7 +152,7 @@ final class MusicBridge: NSObject, UIDocumentPickerDelegate, AVAudioPlayerDelega
       if bridge.playing { bridge.pause() } else { try bridge.resume() }
     }
     bind(center.changePlaybackPositionCommand) { bridge, event in
-      if let change = event as? MPChangePlaybackPositionCommand {
+      if let change = event as? MPChangePlaybackPositionCommandEvent {
         bridge.seek(toMilliseconds: Int(change.positionTime * 1000))
       }
     }
@@ -785,7 +785,7 @@ final class InlineFactory: NSObject, FlutterPlatformViewFactory {
   let messenger: FlutterBinaryMessenger
   init(_ messenger: FlutterBinaryMessenger) { self.messenger = messenger }
 
-  func createArgsCodec() -> (FlutterMessageCodec & NSObjectProtocol)? {
+  func createArgsCodec() -> FlutterMessageCodec & NSObjectProtocol {
     FlutterStandardMessageCodec.sharedInstance()
   }
 
