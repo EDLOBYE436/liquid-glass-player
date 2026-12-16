@@ -8,9 +8,17 @@ import '../widgets/common.dart';
 import 'track_list_screen.dart';
 
 class AlbumsTab extends StatelessWidget {
-  const AlbumsTab({super.key, required this.bottomInset});
+  const AlbumsTab({
+    super.key,
+    required this.bottomInset,
+    this.embedded = false,
+  });
 
   final double bottomInset;
+
+  /// When true the outer page supplies the header and this widget only renders
+  /// the grid. Used by the Library's "Albums" row.
+  final bool embedded;
 
   @override
   Widget build(BuildContext context) {
@@ -23,13 +31,15 @@ class AlbumsTab extends StatelessWidget {
 
         return Column(
           children: [
-            SafeArea(
-              bottom: false,
-              child: ScreenHeader(
-                title: 'Albums',
-                subtitle: '${albumCount(albums.length)} · ${trackCount(library.tracks.length)}',
+            if (!embedded)
+              SafeArea(
+                bottom: false,
+                child: ScreenHeader(
+                  title: 'Albums',
+                  subtitle:
+                      '${albumCount(albums.length)} · ${trackCount(library.tracks.length)}',
+                ),
               ),
-            ),
             Expanded(
               child: albums.isEmpty
                   ? GlassMessage(
@@ -41,7 +51,8 @@ class AlbumsTab extends StatelessWidget {
                     )
                   : GridView.builder(
                       padding: EdgeInsets.fromLTRB(20, 4, 20, bottomInset),
-                      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                      gridDelegate:
+                          const SliverGridDelegateWithFixedCrossAxisCount(
                         crossAxisCount: 2,
                         mainAxisSpacing: 18,
                         crossAxisSpacing: 18,
@@ -77,7 +88,8 @@ class AlbumsTab extends StatelessWidget {
                                     Positioned.fill(
                                       child: DecoratedBox(
                                         decoration: BoxDecoration(
-                                          borderRadius: BorderRadius.circular(20),
+                                          borderRadius:
+                                              BorderRadius.circular(20),
                                           border: Border.all(
                                             color: inkA(Colors.white, 0.12),
                                           ),

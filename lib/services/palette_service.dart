@@ -5,7 +5,6 @@ import 'dart:ui' as ui;
 import 'package:flutter/painting.dart';
 
 import '../models/track.dart';
-import '../theme/palette.dart';
 
 /// Pulls the dominant hue out of an album cover so the moving background can
 /// take on the colour of what is playing.
@@ -17,7 +16,11 @@ class PaletteService {
   final Map<String, Future<List<Color>>> _pending =
       <String, Future<List<Color>>>{};
 
-  static const List<Color> fallback = <Color>[Pal.amber, Pal.violet, Pal.rose];
+  static const List<Color> fallback = <Color>[
+    Color(0xff34943d),
+    Color(0xff238ea0),
+    Color(0xff9128af)
+  ];
 
   List<Color>? cachedFor(Track track) => _cache[track.albumKey];
 

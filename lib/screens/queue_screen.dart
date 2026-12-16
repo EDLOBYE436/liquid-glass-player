@@ -8,6 +8,7 @@ import '../widgets/art_image.dart';
 import '../widgets/controls.dart';
 import '../widgets/glass.dart';
 import '../widgets/page_scaffold.dart';
+import '../widgets/transitions.dart';
 import '../widgets/track_tile.dart';
 
 /// Full-height queue manager. Rows can be dragged; the playing track keeps
@@ -15,7 +16,7 @@ import '../widgets/track_tile.dart';
 class QueueScreen extends StatelessWidget {
   const QueueScreen({super.key});
 
-  static Route<void> route() => glassRoute<void>((_) => const QueueScreen());
+  static Route<void> route() => playerSheet(const QueueScreen(), compact: true);
 
   @override
   Widget build(BuildContext context) {

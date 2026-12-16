@@ -11,8 +11,8 @@ class GlassSwitch extends StatelessWidget {
     super.key,
     required this.value,
     this.onChanged,
-    this.width = 46,
-    this.height = 26,
+    this.width = 51,
+    this.height = 31,
     this.activeColor = Pal.green,
   });
 
@@ -31,11 +31,11 @@ class GlassSwitch extends StatelessWidget {
         behavior: HitTestBehavior.opaque,
         onTap: enabled ? () => onChanged!(!value) : null,
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 220),
+          duration: const Duration(milliseconds: 400),
           curve: Curves.easeOutCubic,
           width: width,
           height: height,
-          padding: const EdgeInsets.all(3),
+          padding: const EdgeInsets.all(1),
           decoration: BoxDecoration(
             color: value ? activeColor : inkA(Colors.white, 0.16),
             borderRadius: BorderRadius.circular(height),
@@ -45,12 +45,12 @@ class GlassSwitch extends StatelessWidget {
             ),
           ),
           child: AnimatedAlign(
-            duration: const Duration(milliseconds: 220),
-            curve: Curves.easeOutCubic,
+            duration: const Duration(milliseconds: 550),
+            curve: Pal.spring,
             alignment: value ? Alignment.centerRight : Alignment.centerLeft,
             child: Container(
-              width: height - 6,
-              height: height - 6,
+              width: height - 4,
+              height: height - 4,
               decoration: BoxDecoration(
                 color: Colors.white,
                 shape: BoxShape.circle,
@@ -114,9 +114,9 @@ class SettingsGroup extends StatelessWidget {
       rows.add(children[i]);
     }
     return GlassPanel(
-      blur: 16,
-      tint: 0.06,
-      edgeOpacity: 0.16,
+      blur: 8,
+      tint: 0.16,
+      edgeOpacity: 0.6,
       borderRadius: BorderRadius.circular(24),
       padding: padding,
       child: Column(children: rows),
@@ -288,8 +288,14 @@ class EqBandSlider extends StatelessWidget {
           onVerticalDragUpdate: (d) => update(d.localPosition),
           child: SizedBox(
             height: height,
-            child: CustomPaint(
-              painter: _BandPainter(value: normalized.toDouble()),
+            child: TweenAnimationBuilder<double>(
+              tween: Tween(end: normalized.toDouble()),
+              curve: Pal.spring,
+              duration: const Duration(milliseconds: 700),
+              builder: (_, v, child) => CustomPaint(
+                painter: _BandPainter(value: v.clamp(0.0, 1.0)),
+                child: child,
+              ),
               child: const SizedBox.expand(),
             ),
           ),

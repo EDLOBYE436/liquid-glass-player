@@ -1,120 +1,119 @@
 import 'package:flutter/foundation.dart';
 
-/// Connection lifecycle for the YouTube Music account.
-enum AccountPhase { disconnected, authorizing, connected }
+import 'bridge.dart';
 
-/// A playlist that exists on the YouTube side of the account.
-@immutable
-class YouTubePlaylist {
-  const YouTubePlaylist({
-    required this.id,
-    required this.title,
-    required this.videoCount,
-    this.selected = true,
-  });
+/// Only canonical YouTube links cross the platform channel. Keep the video,
+/// playlist position and timestamp, and discard tracking or redirect fields.
+class YouTubeLinks {
+  static const host = 'www.youtube.com';
+  static final home = Uri.https(host, '/');
+  static final library = Uri.https(host, '/feed/library');
+  static final playlists = Uri.https(host, '/feed/playlists');
+  static final liked = Uri.https(host, '/playlist', {'list': 'LL'});
+  static Uri search(String text) =>
+      Uri.https(host, '/results', {'search_query': text.trim()});
 
-  final String id;
-  final String title;
-  final int videoCount;
-  final bool selected;
+  static final _video = RegExp(r'^[a-zA-Z0-9_-]{11}$');
+  static final _playlist = RegExp(r'^[a-zA-Z0-9_-]{2,128}$');
+  static final _time = RegExp(r'^(?:\d+h)?(?:\d+m)?(?:\d+s?)?$');
+  static final _link = RegExp(
+    r'^(?:[a-z][a-z\d+.-]*:|//|(?:[\w-]+\.)*(?:youtube\.com|youtu\.be)(?:[/?#]|$)|www\.)',
+    caseSensitive: false,
+  );
 
-  YouTubePlaylist copyWith({bool? selected}) => YouTubePlaylist(
-        id: id,
-        title: title,
-        videoCount: videoCount,
-        selected: selected ?? this.selected,
-      );
+  /// Null is a search query. A malformed or unrelated link must never be
+  /// forwarded to a platform app or submitted to the search endpoint.
+  static Uri? parse(String input) {
+    final text = input.trim();
+    if (!_link.hasMatch(text)) return null;
+    const error = FormatException('Paste a YouTube video or playlist link.');
+    final url = Uri.tryParse(text.contains('://') ? text : 'https://$text');
+    if (url == null ||
+        !const {'http', 'https'}.contains(url.scheme) ||
+        url.hasPort ||
+        url.userInfo.isNotEmpty ||
+        !const {
+          host,
+          'youtube.com',
+          'm.youtube.com',
+          'music.youtube.com',
+          'youtu.be'
+        }.contains(url.host)) {
+      throw error;
+    }
+    final parts = url.pathSegments.where((part) => part.isNotEmpty).toList();
+    final args = url.queryParameters;
+    final list = args['list'];
+    if (list != null && !_playlist.hasMatch(list)) throw error;
+    String? id;
+    if (url.host == 'youtu.be' && parts.length == 1) {
+      id = parts.first;
+    } else if (url.host != 'youtu.be') {
+      if (parts.length == 1 && parts.first == 'playlist' && list != null) {
+        return Uri.https(host, '/playlist', {'list': list});
+      }
+      if (parts.length == 1 && parts.first == 'watch') {
+        id = args['v'];
+      } else if (parts.length == 2 &&
+          const {'shorts', 'live', 'embed'}.contains(parts.first)) {
+        id = parts.last;
+      }
+    }
+    if (id == null || !_video.hasMatch(id)) throw error;
+    final index = args['index'];
+    final time = args['t'] ??
+        args['start'] ??
+        (url.fragment.startsWith('t=') ? url.fragment.substring(2) : null);
+    return Uri.https(host, '/watch', {
+      'v': id,
+      if (list != null) 'list': list,
+      if (list != null && index != null && RegExp(r'^\d{1,6}$').hasMatch(index))
+        'index': index,
+      if (time != null &&
+          time.isNotEmpty &&
+          time.length <= 18 &&
+          _time.hasMatch(time))
+        't': time,
+    });
+  }
 }
 
-/// YouTube account state.
-///
-/// This build ships the flow in **demo mode**: `signIn` does not contact
-/// Google and the playlist list is fixed sample data. That is deliberate --
-/// the app has no OAuth client id, no HTTP client wiring to Google and no way
-/// to stream YouTube audio (which is DRM-protected anyway). The screen, the
-/// import selection and the settings rows are real; only the backend is a
-/// stub. Replace [signIn] and [refreshPlaylists] with `google_sign_in` +
-/// YouTube Data API calls to make it live.
+/// Session-local query history. Google credentials and account state stay in
+/// YouTube. Opening a URL never implies that authentication succeeded.
 class AccountsService extends ChangeNotifier {
-  AccountsService({this.demoMode = true, List<YouTubePlaylist>? playlists})
-      : _playlists = playlists ?? _demoPlaylists;
+  AccountsService({PlaybackBridge? bridge})
+      : _bridge = bridge ?? const PlaybackBridge();
+  final PlaybackBridge _bridge;
+  bool _busy = false;
+  final List<String> _recentSearches = [];
 
-  static const bool defaultDemoMode = true;
+  List<String> get recentSearches => List.unmodifiable(_recentSearches);
 
-  static const List<YouTubePlaylist> _demoPlaylists = <YouTubePlaylist>[
-    YouTubePlaylist(id: 'liked', title: 'Liked videos', videoCount: 128),
-    YouTubePlaylist(id: 'chill', title: 'Chill Vibes', videoCount: 42),
-    YouTubePlaylist(id: 'phonk', title: 'Phonk & Drift', videoCount: 67),
-    YouTubePlaylist(id: 'workout', title: 'Workout', videoCount: 31),
-  ];
+  Future<bool> open(Uri uri) async {
+    if (_busy || uri.scheme != 'https' || uri.authority != YouTubeLinks.host) {
+      return false;
+    }
+    _busy = true;
+    try {
+      return await _bridge.openYouTube(uri.toString());
+    } finally {
+      _busy = false;
+    }
+  }
 
-  /// When true the UI shows the "demo" note and no request leaves the device.
-  final bool demoMode;
-
-  AccountPhase _phase = AccountPhase.disconnected;
-  String? _channel;
-  bool _autoSync = true;
-  bool _imported = false;
-  List<YouTubePlaylist> _playlists;
-
-  AccountPhase get phase => _phase;
-  bool get connected => _phase == AccountPhase.connected;
-  bool get authorizing => _phase == AccountPhase.authorizing;
-  String? get channel => _channel;
-  bool get autoSync => _autoSync;
-  bool get imported => _imported;
-  List<YouTubePlaylist> get playlists =>
-      List<YouTubePlaylist>.unmodifiable(_playlists);
-
-  List<YouTubePlaylist> get selectedPlaylists =>
-      _playlists.where((p) => p.selected).toList(growable: false);
-  int get selectedCount => selectedPlaylists.length;
-
-  /// Runs the (demo) OAuth handshake.
-  Future<void> signIn() async {
-    if (_phase != AccountPhase.disconnected) return;
-    _phase = AccountPhase.authorizing;
-    notifyListeners();
-
-    // Stand-in for the browser round-trip. Kept long enough that the button
-    // state is visible, short enough not to feel broken.
-    await Future<void>.delayed(const Duration(milliseconds: 1400));
-    _phase = AccountPhase.connected;
-    _channel = 'Your channel';
-    _playlists = _demoPlaylists;
+  void rememberSearch(String query) {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return;
+    _recentSearches
+        .removeWhere((term) => term.toLowerCase() == trimmed.toLowerCase());
+    _recentSearches.insert(0, trimmed);
+    if (_recentSearches.length > 8) _recentSearches.removeLast();
     notifyListeners();
   }
 
-  void cancelSignIn() {
-    if (_phase != AccountPhase.authorizing) return;
-    _phase = AccountPhase.disconnected;
-    notifyListeners();
-  }
-
-  void disconnect() {
-    _phase = AccountPhase.disconnected;
-    _channel = null;
-    _imported = false;
-    _playlists = _demoPlaylists;
-    notifyListeners();
-  }
-
-  void togglePlaylist(String id) {
-    _playlists = _playlists
-        .map((p) => p.id == id ? p.copyWith(selected: !p.selected) : p)
-        .toList(growable: false);
-    notifyListeners();
-  }
-
-  set autoSync(bool value) {
-    if (value == _autoSync) return;
-    _autoSync = value;
-    notifyListeners();
-  }
-
-  void markImported() {
-    if (_imported) return;
-    _imported = true;
+  void clearSearches() {
+    if (_recentSearches.isEmpty) return;
+    _recentSearches.clear();
     notifyListeners();
   }
 }

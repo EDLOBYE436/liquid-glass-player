@@ -8,7 +8,8 @@ import '../widgets/glass.dart';
 import '../widgets/page_scaffold.dart';
 import 'connect_youtube_screen.dart';
 import 'equalizer_screen.dart';
-import 'youtube_connected_screen.dart';
+import 'youtube_tab.dart';
+import '../services/accounts_service.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -89,37 +90,41 @@ class SettingsScreen extends StatelessWidget {
                   ),
                 ],
               ),
-              const SectionLabel('Accounts'),
+              const SectionLabel('YouTube'),
               SettingsGroup(
                 children: [
                   SettingRow(
-                    title: 'YouTube',
-                    value: accounts.connected ? 'Connected' : 'Not connected',
-                    icon: Icons.play_circle_fill_rounded,
-                    tint: Pal.danger,
+                    title: 'Search YouTube',
+                    icon: Icons.search_rounded,
                     chevron: true,
-                    onTap: () => Navigator.of(context).push(
-                      accounts.connected
-                          ? YouTubeConnectedScreen.route()
-                          : ConnectYouTubeScreen.route(),
-                    ),
+                    onTap: () => Navigator.of(context)
+                        .push(ConnectYouTubeScreen.route()),
                   ),
                   SettingRow(
-                    title: 'Google sign-in',
-                    value: accounts.channel ?? 'Not signed in',
-                    icon: Icons.account_circle_rounded,
-                    chevron: true,
-                    onTap: () => Navigator.of(context).push(
-                      accounts.connected
-                          ? YouTubeConnectedScreen.route()
-                          : ConnectYouTubeScreen.route(),
-                    ),
+                    title: 'Your YouTube account',
+                    subtitle: 'Sign in or switch accounts in YouTube.',
+                    icon: Icons.account_circle_outlined,
+                    onTap: () => launchYouTube(context, YouTubeLinks.library),
                   ),
+                  if (accounts.recentSearches.isNotEmpty)
+                    SettingRow(
+                      title: 'Clear recent searches',
+                      icon: Icons.history_rounded,
+                      onTap: accounts.clearSearches,
+                    ),
                 ],
               ),
               const SectionLabel('Appearance'),
               SettingsGroup(
                 children: [
+                  SettingRow(
+                    title: 'Beat pulse',
+                    subtitle: 'Background colour breathes with playback',
+                    trailing: GlassSwitch(
+                      value: settings.beatPulse,
+                      onChanged: (value) => settings.beatPulse = value,
+                    ),
+                  ),
                   SettingRow(
                     title: 'Album colour background',
                     subtitle: 'Tint the aurora with the current cover art',
@@ -129,27 +134,27 @@ class SettingsScreen extends StatelessWidget {
                           settings.albumColorBackground = value,
                     ),
                   ),
-                  _SliderRow(
-                    title: 'Glass intensity',
-                    valueLabel: '${(settings.glassIntensity * 100).round()}%',
-                    value: settings.glassIntensity,
-                    min: 0.55,
-                    max: 1.4,
-                    onChanged: (value) => settings.glassIntensity = value,
+                  SettingRow(
+                    title: 'Liquid glass tuner',
+                    subtitle:
+                        'Refraction, frost, saturation, tint and light angle live in the Library tab',
+                    value: 'Library',
+                    chevron: true,
+                    onTap: () => Navigator.of(context).maybePop(),
                   ),
                 ],
               ),
               const SectionLabel('About'),
               SettingsGroup(
                 children: [
-                  const SettingRow(title: 'Liquid Glass', value: '1.0.0'),
+                  const SettingRow(title: 'Liquid Glass', value: '1.1.0'),
                   SettingRow(
                     title: 'Open source licenses',
                     chevron: true,
                     onTap: () => showLicensePage(
                       context: context,
                       applicationName: 'Liquid Glass',
-                      applicationVersion: '1.0.0',
+                      applicationVersion: '1.1.0',
                     ),
                   ),
                 ],

@@ -29,14 +29,16 @@ class MusicLibrary extends ChangeNotifier {
   /// Reads the current permission, asks for it when missing, then scans.
   Future<void> bootstrap() async {
     try {
-      _permission = await kMusicChannel.invokeMethod<bool>('hasMediaPermission') ?? false;
+      _permission =
+          await kMusicChannel.invokeMethod<bool>('hasMediaPermission') ?? false;
     } on PlatformException {
       _permission = false;
     } on MissingPluginException {
       _permission = false;
     }
     if (!_permission) {
-      _permission = await requestPermission();
+      await requestPermission();
+      return;
     }
     _checked = true;
     notifyListeners();
@@ -46,7 +48,9 @@ class MusicLibrary extends ChangeNotifier {
   Future<bool> requestPermission() async {
     bool granted;
     try {
-      granted = await kMusicChannel.invokeMethod<bool>('requestMediaPermission') ?? false;
+      granted =
+          await kMusicChannel.invokeMethod<bool>('requestMediaPermission') ??
+              false;
     } on PlatformException {
       granted = false;
     } on MissingPluginException {
@@ -63,15 +67,18 @@ class MusicLibrary extends ChangeNotifier {
     _error = null;
     try {
       final raw = await kMusicChannel
-          .invokeListMethod<Map<Object?, Object?>>('importAudioFiles') ??
+              .invokeListMethod<Map<Object?, Object?>>('importAudioFiles') ??
           const <Map<Object?, Object?>>[];
       if (raw.isNotEmpty) {
         final imported = raw.map(Track.fromMap).where((t) => t.uri.isNotEmpty);
-        final byId = <String, Track>{for (final track in _tracks) track.id: track};
+        final byId = <String, Track>{
+          for (final track in _tracks) track.id: track
+        };
         for (final track in imported) {
           byId[track.id] = track;
         }
-        final merged = byId.values.toList()..sort((a, b) => _cmp(a.title, b.title));
+        final merged = byId.values.toList()
+          ..sort((a, b) => _cmp(a.title, b.title));
         _tracks = List.unmodifiable(merged);
         _rebuildGroups();
       }
@@ -93,9 +100,10 @@ class MusicLibrary extends ChangeNotifier {
 
     try {
       final raw = await kMusicChannel
-          .invokeListMethod<Map<Object?, Object?>>('scanSongs') ??
+              .invokeListMethod<Map<Object?, Object?>>('scanSongs') ??
           const <Map<Object?, Object?>>[];
-      final parsed = raw.map(Track.fromMap).where((t) => t.uri.isNotEmpty).toList();
+      final parsed =
+          raw.map(Track.fromMap).where((t) => t.uri.isNotEmpty).toList();
       parsed.sort((a, b) => _cmp(a.title, b.title));
       _tracks = List.unmodifiable(parsed);
       _rebuildGroups();
@@ -137,7 +145,9 @@ class MusicLibrary extends ChangeNotifier {
           id: entry.key,
           name: first.album,
           artist: first.artist,
-          artPath: list.map((t) => t.artPath).firstWhere((p) => p != null, orElse: () => null),
+          artPath: list
+              .map((t) => t.artPath)
+              .firstWhere((p) => p != null, orElse: () => null),
           tracks: List.unmodifiable(list),
         ),
       );
@@ -147,7 +157,9 @@ class MusicLibrary extends ChangeNotifier {
 
     final byArtist = <String, List<Track>>{};
     for (final track in _tracks) {
-      byArtist.putIfAbsent(track.artist.toLowerCase(), () => <Track>[]).add(track);
+      byArtist
+          .putIfAbsent(track.artist.toLowerCase(), () => <Track>[])
+          .add(track);
     }
 
     final artists = <ArtistGroup>[];
@@ -158,7 +170,9 @@ class MusicLibrary extends ChangeNotifier {
           name: list.first.artist,
           tracks: List.unmodifiable(list),
           albumCount: albumKeys.length,
-          artPath: list.map((t) => t.artPath).firstWhere((p) => p != null, orElse: () => null),
+          artPath: list
+              .map((t) => t.artPath)
+              .firstWhere((p) => p != null, orElse: () => null),
         ),
       );
     }
@@ -166,5 +180,6 @@ class MusicLibrary extends ChangeNotifier {
     _artists = List.unmodifiable(artists);
   }
 
-  static int _cmp(String a, String b) => a.toLowerCase().compareTo(b.toLowerCase());
+  static int _cmp(String a, String b) =>
+      a.toLowerCase().compareTo(b.toLowerCase());
 }

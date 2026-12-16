@@ -1,23 +1,26 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../app_scope.dart';
-import '../models/album.dart';
 import '../models/track.dart';
-import '../screens/connect_youtube_screen.dart';
+import '../screens/albums_tab.dart';
+import 'connect_youtube_screen.dart';
 import '../screens/settings_screen.dart';
 import '../screens/track_list_screen.dart';
-import '../screens/youtube_connected_screen.dart';
-import '../services/accounts_service.dart';
+import '../services/settings_service.dart';
+import '../theme/glass_tuning.dart';
 import '../theme/palette.dart';
 import '../util/format.dart';
-import '../widgets/art_image.dart';
 import '../widgets/common.dart';
 import '../widgets/controls.dart';
 import '../widgets/glass.dart';
+import '../widgets/page_scaffold.dart';
 import '../widgets/track_tile.dart';
 
-/// Home tab: the collections view. Everything the player knows about is
-/// reachable from here — recents, liked songs, imported playlists and albums.
+/// Library: the liquid-glass tuner and the session settings, followed by the
+/// compact collection shortcuts. The tuner writes straight into
+/// [SettingsService.glassTuning], so every panel in the app changes while the
+/// sliders move.
 class LibraryScreen extends StatefulWidget {
   const LibraryScreen({super.key, required this.bottomInset});
 
@@ -53,10 +56,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final player = scope.player;
     final accounts = scope.accounts;
     final collections = scope.collections;
+    final settings = scope.settings;
 
     return ListenableBuilder(
       listenable: Listenable.merge(
-          <Listenable>[library, accounts, collections, player]),
+          <Listenable>[library, accounts, collections, player, settings]),
       builder: (context, _) {
         final recents = collections.recents(library.tracks);
         final liked = collections.liked(library.tracks);
@@ -78,22 +82,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 padding: const EdgeInsets.fromLTRB(20, 10, 20, 8),
                 child: Row(
                   children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text('Library', style: T.display),
-                          const SizedBox(height: 4),
-                          Text(
-                            library.checked && library.hasPermission
-                                ? '${trackCount(library.tracks.length)} · ${albumCount(library.albums.length)}'
-                                : 'Reading this device',
-                            style: T.caption,
-                          ),
-                        ],
-                      ),
-                    ),
+                    const Expanded(child: Text('Library', style: T.display)),
                     GlassIconButton(
                       icon: _searching
                           ? Icons.close_rounded
@@ -108,21 +97,6 @@ class _LibraryScreenState extends State<LibraryScreen> {
                         }
                       },
                     ),
-                    const SizedBox(width: 8),
-                    GlassIconButton(
-                      icon: Icons.file_upload_rounded,
-                      size: 42,
-                      iconSize: 19,
-                      onTap: () => library.importFromFiles(),
-                    ),
-                    const SizedBox(width: 8),
-                    GlassIconButton(
-                      icon: Icons.settings_rounded,
-                      size: 42,
-                      iconSize: 19,
-                      onTap: () =>
-                          Navigator.of(context).push(SettingsScreen.route()),
-                    ),
                   ],
                 ),
               ),
@@ -135,42 +109,176 @@ class _LibraryScreenState extends State<LibraryScreen> {
               ),
             Expanded(
               child: _searching
-                  ? _SearchResults(query: _query, results: matches)
+                  ? _SearchResults(
+                      query: _query,
+                      results: matches,
+                      bottomInset: widget.bottomInset,
+                    )
                   : ListView(
                       padding:
                           EdgeInsets.fromLTRB(20, 4, 20, widget.bottomInset),
                       children: [
-                        _YouTubeBanner(accounts: accounts),
-                        if (recents.isNotEmpty) ...[
-                          const SectionLabel('Recently played'),
-                          _RecentRow(tracks: recents.take(10).toList()),
+                        if (accounts.recentSearches.isNotEmpty) ...[
+                          const SectionLabel(
+                            'Recent searches',
+                            padding: EdgeInsets.fromLTRB(2, 0, 2, 10),
+                          ),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              for (final search in accounts.recentSearches)
+                                GlassChip(
+                                  label: search,
+                                  onTap: () => Navigator.of(context).push(
+                                      ConnectYouTubeScreen.route(
+                                          query: search)),
+                                ),
+                            ],
+                          ),
                         ],
-                        if (liked.isNotEmpty) ...[
-                          const SectionLabel('Liked'),
-                          _LikedCard(tracks: liked),
-                        ],
-                        if (accounts.connected) ...[
-                          const SectionLabel('From YouTube'),
-                          _PlaylistGrid(playlists: accounts.playlists),
-                        ],
-                        if (library.albums.isNotEmpty) ...[
-                          const SectionLabel('Albums'),
-                          _AlbumRow(albums: library.albums.take(12).toList()),
-                        ],
-                        if (library.tracks.isEmpty && !library.loading) ...[
-                          const SizedBox(height: 20),
-                          GlassPanel(
-                            blur: 18,
-                            tint: 0.06,
-                            borderRadius: BorderRadius.circular(24),
-                            padding: const EdgeInsets.all(18),
+                        const SectionLabel(
+                          'Liquid glass',
+                          padding: EdgeInsets.fromLTRB(2, 22, 2, 10),
+                        ),
+                        _TunerPanel(settings: settings),
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            _TunerAction(
+                              label: 'Reset',
+                              icon: Icons.restart_alt_rounded,
+                              onTap: settings.resetGlassTuning,
+                            ),
+                            const SizedBox(width: 8),
+                            _TunerAction(
+                              label: 'Copy CSS',
+                              icon: Icons.copy_rounded,
+                              onTap: () => _copyCss(context, settings),
+                            ),
+                          ],
+                        ),
+                        const SectionLabel('Settings'),
+                        SettingsGroup(
+                          children: [
+                            SettingRow(
+                              title: 'Auto lyrics',
+                              trailing: GlassSwitch(
+                                value: settings.autoLyrics,
+                                onChanged: (value) =>
+                                    settings.autoLyrics = value,
+                              ),
+                            ),
+                            SettingRow(
+                              title: 'Moving background',
+                              trailing: GlassSwitch(
+                                value: settings.movingBackground,
+                                onChanged: (value) =>
+                                    settings.movingBackground = value,
+                              ),
+                            ),
+                            SettingRow(
+                              title: 'Glass refraction',
+                              trailing: GlassSwitch(
+                                value: settings.glassTuning.refractionEnabled,
+                                onChanged: (value) => settings.glassTuning =
+                                    settings.glassTuning
+                                        .copyWith(refractionEnabled: value),
+                              ),
+                            ),
+                            SettingRow(
+                              title: 'All settings',
+                              subtitle: 'Playback, lyrics, equalizer, YouTube',
+                              chevron: true,
+                              trailing: const Icon(
+                                Icons.settings_rounded,
+                                size: 18,
+                                color: Pal.inkFaint,
+                              ),
+                              onTap: () => Navigator.of(context)
+                                  .push(SettingsScreen.route()),
+                            ),
+                          ],
+                        ),
+                        const SectionLabel('Your library'),
+                        SettingsGroup(
+                          children: [
+                            SettingRow(
+                              title: 'Recently played',
+                              value: trackCount(recents.length),
+                              chevron: true,
+                              onTap: recents.isEmpty
+                                  ? null
+                                  : () => Navigator.of(context).push(
+                                        TrackListScreen.route(
+                                          title: 'Recently played',
+                                          tracks: recents,
+                                          subtitle: trackCount(recents.length),
+                                        ),
+                                      ),
+                            ),
+                            SettingRow(
+                              title: 'Liked songs',
+                              value: trackCount(liked.length),
+                              chevron: true,
+                              trailing: const Icon(
+                                Icons.favorite_rounded,
+                                size: 17,
+                                color: Pal.rose,
+                              ),
+                              onTap: liked.isEmpty
+                                  ? null
+                                  : () => Navigator.of(context).push(
+                                        TrackListScreen.route(
+                                          title: 'Liked songs',
+                                          tracks: liked,
+                                          subtitle: trackCount(liked.length),
+                                        ),
+                                      ),
+                            ),
+                            SettingRow(
+                              title: 'Albums',
+                              value: albumCount(library.albums.length),
+                              chevron: true,
+                              onTap: library.albums.isEmpty
+                                  ? null
+                                  : () => Navigator.of(context).push(
+                                        glassRoute<void>(
+                                          (_) => GlassPage(
+                                            title: 'Albums',
+                                            padding: const EdgeInsets.fromLTRB(
+                                                20, 4, 20, 0),
+                                            child: AlbumsTab(
+                                              bottomInset: 24,
+                                              embedded: true,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                            ),
+                          ],
+                        ),
+                        if (library.error != null) ...[
+                          const SizedBox(height: 14),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
                             child: Text(
-                              library.error ??
-                                  'No audio on this device yet. Copy music onto the phone, then pull to refresh.',
-                              style: T.caption.copyWith(height: 1.4),
+                              library.error!,
+                              style: T.caption.copyWith(height: 1.45),
                             ),
                           ),
                         ],
+                        const SizedBox(height: 14),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          child: Text(
+                            library.checked && library.hasPermission
+                                ? 'The tuner applies to every glass surface in the app.'
+                                : 'Reading this device…',
+                            style: T.caption
+                                .copyWith(height: 1.4, color: Pal.inkFaint),
+                          ),
+                        ),
                       ],
                     ),
             ),
@@ -179,13 +287,193 @@ class _LibraryScreenState extends State<LibraryScreen> {
       },
     );
   }
+
+  Future<void> _copyCss(BuildContext context, SettingsService settings) async {
+    await Clipboard.setData(ClipboardData(text: settings.glassTuning.toCss()));
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: const Color(0xFF241A3C),
+          margin: const EdgeInsets.fromLTRB(20, 0, 20, 120),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+          ),
+          content: Text(
+            'Glass CSS copied',
+            style: T.body.copyWith(color: Pal.ink),
+          ),
+        ),
+      );
+  }
+}
+
+class _TunerPanel extends StatelessWidget {
+  const _TunerPanel({required this.settings});
+
+  final SettingsService settings;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = settings.glassTuning;
+    void update(GlassTuning next) => settings.glassTuning = next;
+
+    return GlassPanel(
+      blur: 8,
+      tint: 0.16,
+      edgeOpacity: 0.6,
+      borderRadius: BorderRadius.circular(26),
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
+      child: Column(
+        children: [
+          _TunerRow(
+            label: 'Refraction',
+            value: '${t.refraction.round()}',
+            fraction: t.refraction / 40,
+            onChanged: (value) => update(t.copyWith(refraction: value * 40)),
+          ),
+          _TunerRow(
+            label: 'Frost',
+            value: '${t.frost.round()}px',
+            fraction: t.frost / 24,
+            onChanged: (value) => update(t.copyWith(frost: value * 24)),
+          ),
+          _TunerRow(
+            label: 'Saturation',
+            value: '${(t.saturation * 100).round()}%',
+            fraction: (t.saturation - 1) / 1.5,
+            onChanged: (value) =>
+                update(t.copyWith(saturation: 1 + value * 1.5)),
+          ),
+          _TunerRow(
+            label: 'Tint',
+            value: '${(t.tint * 100).round()}%',
+            fraction: t.tint / 0.4,
+            onChanged: (value) => update(t.copyWith(tint: value * 0.4)),
+          ),
+          _TunerRow(
+            label: 'Specular',
+            value: '${(t.specular * 100).round()}%',
+            fraction: t.specular,
+            onChanged: (value) =>
+                update(t.copyWith(specular: value.clamp(0.0, 1.0))),
+          ),
+          _TunerRow(
+            label: 'Light angle',
+            value: '${t.lightAngle.round()}°',
+            fraction: t.lightAngle / 360,
+            onChanged: (value) => update(t.copyWith(lightAngle: value * 360)),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TunerRow extends StatelessWidget {
+  const _TunerRow({
+    required this.label,
+    required this.value,
+    required this.fraction,
+    required this.onChanged,
+  });
+
+  final String label;
+  final String value;
+  final double fraction;
+  final ValueChanged<double> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 1),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  label,
+                  style: T.body.copyWith(
+                    color: Pal.ink,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              Text(
+                value,
+                style: T.caption.copyWith(
+                  color: Pal.inkSoft,
+                  fontSize: 14,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 1),
+          LiquidSlider(
+            value: fraction.clamp(0.0, 1.0),
+            white: true,
+            onScrub: onChanged,
+            onSeek: onChanged,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TunerAction extends StatelessWidget {
+  const _TunerAction({
+    required this.label,
+    required this.icon,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: GlassPanel(
+        blur: 10,
+        tint: 0.10,
+        edgeOpacity: 0.34,
+        borderRadius: BorderRadius.circular(999),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        pressable: true,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 15, color: Pal.inkSoft),
+            const SizedBox(width: 6),
+            Text(label,
+                style: T.caption.copyWith(
+                    color: Pal.ink, fontSize: 12, fontWeight: FontWeight.w600)),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _SearchResults extends StatelessWidget {
-  const _SearchResults({required this.query, required this.results});
+  const _SearchResults({
+    required this.query,
+    required this.results,
+    required this.bottomInset,
+  });
 
   final String query;
   final List<Track> results;
+  final double bottomInset;
 
   @override
   Widget build(BuildContext context) {
@@ -203,7 +491,7 @@ class _SearchResults extends StatelessWidget {
       );
     }
     return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(20, 4, 20, 160),
+      padding: EdgeInsets.fromLTRB(20, 4, 20, bottomInset),
       itemCount: results.length,
       itemBuilder: (context, index) {
         final track = results[index];
@@ -217,433 +505,4 @@ class _SearchResults extends StatelessWidget {
       },
     );
   }
-}
-
-class _YouTubeBanner extends StatelessWidget {
-  const _YouTubeBanner({required this.accounts});
-
-  final AccountsService accounts;
-
-  @override
-  Widget build(BuildContext context) {
-    final connected = accounts.connected;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () => Navigator.of(context).push(
-        connected
-            ? YouTubeConnectedScreen.route()
-            : ConnectYouTubeScreen.route(),
-      ),
-      child: GlassPanel(
-        blur: 24,
-        tint: 0.11,
-        edgeOpacity: 0.24,
-        borderRadius: BorderRadius.circular(26),
-        padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
-        child: Row(
-          children: [
-            Container(
-              width: 48,
-              height: 48,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(16),
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [inkA(Pal.danger, 0.9), inkA(Pal.rose, 0.65)],
-                ),
-                boxShadow: [
-                  BoxShadow(
-                      color: inkA(Pal.danger, 0.35),
-                      blurRadius: 18,
-                      spreadRadius: -4),
-                ],
-              ),
-              child: const Icon(Icons.play_arrow_rounded,
-                  size: 26, color: Colors.white),
-            ),
-            const SizedBox(width: 13),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Row(
-                    children: [
-                      Text(
-                        connected ? 'YouTube Music' : 'Connect YouTube',
-                        style: T.title.copyWith(fontSize: 15.5),
-                      ),
-                      if (connected) ...[
-                        const SizedBox(width: 8),
-                        Container(
-                          width: 6,
-                          height: 6,
-                          decoration: const BoxDecoration(
-                              color: Pal.green, shape: BoxShape.circle),
-                        ),
-                      ],
-                    ],
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    connected
-                        ? '${accounts.channel ?? 'Your channel'} · ${accounts.selectedCount} playlists'
-                        : 'Import playlists, liked videos and your library',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: T.caption,
-                  ),
-                ],
-              ),
-            ),
-            const Icon(Icons.chevron_right_rounded,
-                size: 20, color: Pal.inkFaint),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _RecentRow extends StatelessWidget {
-  const _RecentRow({required this.tracks});
-
-  final List<Track> tracks;
-
-  @override
-  Widget build(BuildContext context) {
-    final player = AppScope.of(context).player;
-    return SizedBox(
-      height: 196,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        clipBehavior: Clip.none,
-        itemCount: tracks.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 12),
-        itemBuilder: (context, index) {
-          final track = tracks[index];
-          final isCurrent = player.current?.id == track.id;
-          return SizedBox(
-            width: 128,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () => player.playTracks(tracks, startIndex: index),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SizedBox(
-                    width: 128,
-                    height: 128,
-                    child: Stack(
-                      children: [
-                        Positioned.fill(
-                          child: ArtImage(
-                            artPath: track.artPath,
-                            seed: track.album,
-                            cacheWidthPx: 300,
-                            borderRadius: BorderRadius.circular(20),
-                          ),
-                        ),
-                        if (isCurrent)
-                          Positioned.fill(
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: inkA(Colors.black, 0.35),
-                                borderRadius: BorderRadius.circular(20),
-                              ),
-                              child: Center(
-                                child: PlayingBars(
-                                    active: player.isPlaying,
-                                    color: Colors.white,
-                                    size: 18),
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 7),
-                  Text(
-                    track.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: T.title.copyWith(fontSize: 13.5),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    track.artist,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: T.caption.copyWith(fontSize: 11.5),
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
-}
-
-class _LikedCard extends StatelessWidget {
-  const _LikedCard({required this.tracks});
-
-  final List<Track> tracks;
-
-  @override
-  Widget build(BuildContext context) {
-    final player = AppScope.of(context).player;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () => _open(context),
-      child: GlassPanel(
-        blur: 20,
-        tint: 0.09,
-        edgeOpacity: 0.22,
-        borderRadius: BorderRadius.circular(24),
-        padding: const EdgeInsets.all(14),
-        child: Row(
-          children: [
-            Container(
-              width: 54,
-              height: 54,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(17),
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [inkA(Pal.violet, 0.85), inkA(Pal.rose, 0.7)],
-                ),
-              ),
-              child: const Icon(Icons.favorite_rounded,
-                  size: 24, color: Colors.white),
-            ),
-            const SizedBox(width: 13),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text('Liked songs', style: T.title.copyWith(fontSize: 15.5)),
-                  const SizedBox(height: 3),
-                  Text(trackCount(tracks.length), style: T.caption),
-                ],
-              ),
-            ),
-            GestureDetector(
-              onTap: () => player.playTracks(tracks),
-              child: Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: inkA(Colors.white, 0.14),
-                  border: Border.all(color: inkA(Colors.white, 0.22)),
-                ),
-                child: const Icon(Icons.play_arrow_rounded,
-                    size: 22, color: Pal.ink),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  void _open(BuildContext context) {
-    Navigator.of(context).push(
-      TrackListScreen.route(
-          title: 'Liked songs',
-          tracks: tracks,
-          subtitle: trackCount(tracks.length)),
-    );
-  }
-}
-
-class _PlaylistGrid extends StatelessWidget {
-  const _PlaylistGrid({required this.playlists});
-
-  final List<YouTubePlaylist> playlists;
-
-  @override
-  Widget build(BuildContext context) {
-    return GridView.builder(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      padding: EdgeInsets.zero,
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 2,
-        mainAxisSpacing: 12,
-        crossAxisSpacing: 12,
-        childAspectRatio: 1.55,
-      ),
-      itemCount: playlists.length,
-      itemBuilder: (context, index) =>
-          _PlaylistCard(playlist: playlists[index]),
-    );
-  }
-}
-
-class _PlaylistCard extends StatelessWidget {
-  const _PlaylistCard({required this.playlist});
-
-  final YouTubePlaylist playlist;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () => showPlaylistSourceSheet(context, playlist),
-      child: GlassPanel(
-        blur: 14,
-        tint: 0.07,
-        edgeOpacity: 0.16,
-        borderRadius: BorderRadius.circular(20),
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Container(
-                  width: 26,
-                  height: 26,
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(9),
-                    color: inkA(Pal.danger, 0.8),
-                  ),
-                  child: const Icon(Icons.play_arrow_rounded,
-                      size: 16, color: Colors.white),
-                ),
-                const Spacer(),
-                Text('${playlist.videoCount}',
-                    style: T.mono.copyWith(fontSize: 11)),
-              ],
-            ),
-            const Spacer(),
-            Text(
-              playlist.title,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: T.title.copyWith(fontSize: 14),
-            ),
-            const SizedBox(height: 3),
-            Text('YouTube playlist', style: T.caption.copyWith(fontSize: 11)),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// Albums strip. Albums are derived from the scanned library.
-class _AlbumRow extends StatelessWidget {
-  const _AlbumRow({required this.albums});
-
-  final List<Album> albums;
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      height: 196,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        itemCount: albums.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 12),
-        itemBuilder: (context, index) {
-          final album = albums[index];
-          return SizedBox(
-            width: 136,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () => Navigator.of(context).push(
-                TrackListScreen.route(
-                  title: album.name,
-                  tracks: album.tracks,
-                  subtitle: album.artist,
-                  artPath: album.artPath,
-                ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SizedBox(
-                    width: 136,
-                    height: 136,
-                    child: ArtImage(
-                      artPath: album.artPath,
-                      seed: album.name,
-                      cacheWidthPx: 320,
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                  ),
-                  const SizedBox(height: 7),
-                  Text(
-                    album.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: T.title.copyWith(fontSize: 13.5),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    album.artist,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: T.caption.copyWith(fontSize: 11.5),
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
-}
-
-/// Explains where a YouTube playlist's audio would come from.
-Future<void> showPlaylistSourceSheet(
-    BuildContext context, YouTubePlaylist playlist) {
-  return showModalBottomSheet<void>(
-    context: context,
-    backgroundColor: Colors.transparent,
-    barrierColor: inkA(Colors.black, 0.55),
-    builder: (context) => Padding(
-      padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-      child: GlassPanel(
-        blur: 34,
-        tint: 0.14,
-        edgeOpacity: 0.3,
-        borderRadius: BorderRadius.circular(28),
-        padding: const EdgeInsets.fromLTRB(22, 22, 22, 18),
-        child: SafeArea(
-          top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(playlist.title, style: T.display.copyWith(fontSize: 22)),
-              const SizedBox(height: 8),
-              Text(
-                '${playlist.videoCount} videos on YouTube. This build lists YouTube playlists as '
-                'references only: their audio is DRM-protected and cannot be played by a local '
-                'file player. Local files keep playing as usual.',
-                style: T.body.copyWith(color: Pal.inkSoft, height: 1.5),
-              ),
-              const SizedBox(height: 18),
-              Align(
-                alignment: Alignment.centerRight,
-                child: GlassButton(
-                  label: 'Got it',
-                  onTap: () => Navigator.of(context).maybePop(),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    ),
-  );
 }

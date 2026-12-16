@@ -6,6 +6,9 @@ import 'package:flutter/services.dart';
 /// iOS implementation: `ios/Runner/AppDelegate.swift`.
 const MethodChannel kMusicChannel = MethodChannel('com.worldis391/liquidmusic');
 
+/// Device tilt stream (normalised -1..1) for the parallax details.
+const EventChannel kMotionChannel = EventChannel('com.worldis391/motion');
+
 /// Snapshot of native playback state, polled by [PlayerService].
 class PlaybackState {
   const PlaybackState({
@@ -31,7 +34,8 @@ class PlaybackBridge {
 
   Future<bool> play(String uri, {String? id}) async {
     try {
-      final ok = await kMusicChannel.invokeMethod<bool>('play', <String, Object?>{
+      final ok =
+          await kMusicChannel.invokeMethod<bool>('play', <String, Object?>{
         'uri': uri,
         'id': id,
       });
@@ -47,11 +51,13 @@ class PlaybackBridge {
   Future<void> resume() => _fire('resume');
   Future<void> stop() => _fire('stop');
 
-  Future<void> seek(Duration position) => _fire('seek', position.inMilliseconds);
+  Future<void> seek(Duration position) =>
+      _fire('seek', position.inMilliseconds);
 
   /// Player output level, 0..1. Used both by the volume slider and by the
   /// Dart-side crossfade ramp.
-  Future<void> setVolume(double volume) => _fire('setVolume', volume.clamp(0.0, 1.0));
+  Future<void> setVolume(double volume) =>
+      _fire('setVolume', volume.clamp(0.0, 1.0));
 
   /// Describes the equalizer the platform can attach to the audio session.
   /// Returns null when the channel is missing; `{'available': false}` when the
@@ -68,7 +74,21 @@ class PlaybackBridge {
 
   /// Pushes the whole equalizer state as millibel offsets per band.
   Future<void> setEq({required bool enabled, required List<int> millibels}) =>
-      _fire('setEq', <String, Object?>{'enabled': enabled, 'levels': millibels});
+      _fire(
+          'setEq', <String, Object?>{'enabled': enabled, 'levels': millibels});
+
+  /// A successful handoff says nothing about the user's Google account.
+  Future<bool> openYouTube(String url) async {
+    try {
+      final ok = await kMusicChannel
+          .invokeMethod<bool>('openYouTube', <String, Object?>{'url': url});
+      return ok ?? false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
 
   Future<PlaybackState?> state() async {
     try {
@@ -76,8 +96,10 @@ class PlaybackBridge {
       if (map == null) return null;
       return PlaybackState(
         playing: map['playing'] == true,
-        position: Duration(milliseconds: (map['positionMs'] as num?)?.toInt() ?? 0),
-        duration: Duration(milliseconds: (map['durationMs'] as num?)?.toInt() ?? 0),
+        position:
+            Duration(milliseconds: (map['positionMs'] as num?)?.toInt() ?? 0),
+        duration:
+            Duration(milliseconds: (map['durationMs'] as num?)?.toInt() ?? 0),
         completed: map['completed'] == true,
       );
     } on PlatformException {

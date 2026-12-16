@@ -10,6 +10,7 @@ import '../services/player_service.dart';
 import '../theme/palette.dart';
 import '../util/format.dart';
 import '../widgets/art_image.dart';
+import '../widgets/transitions.dart';
 import '../widgets/aura_background.dart';
 import '../widgets/glass.dart';
 import '../widgets/liquid_background.dart';
@@ -22,30 +23,7 @@ import 'track_list_screen.dart';
 class NowPlayingScreen extends StatelessWidget {
   const NowPlayingScreen({super.key});
 
-  static Route<void> route() {
-    return PageRouteBuilder<void>(
-      transitionDuration: const Duration(milliseconds: 420),
-      reverseTransitionDuration: const Duration(milliseconds: 320),
-      pageBuilder: (context, animation, secondaryAnimation) =>
-          const NowPlayingScreen(),
-      transitionsBuilder: (context, animation, secondaryAnimation, child) {
-        final curved = CurvedAnimation(
-          parent: animation,
-          curve: Curves.easeOutCubic,
-          reverseCurve: Curves.easeInCubic,
-        );
-        return FadeTransition(
-          opacity: curved,
-          child: SlideTransition(
-            position:
-                Tween<Offset>(begin: const Offset(0, 0.08), end: Offset.zero)
-                    .animate(curved),
-            child: child,
-          ),
-        );
-      },
-    );
-  }
+  static Route<void> route() => playerSheet(const NowPlayingScreen());
 
   @override
   Widget build(BuildContext context) {
@@ -67,68 +45,114 @@ class NowPlayingScreen extends StatelessWidget {
             children: [
               Positioned.fill(child: _ArtBackdrop(track: track)),
               SafeArea(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(24, 6, 24, 10),
-                  child: Column(
-                    children: [
-                      _TopBar(track: track),
-                      Expanded(
-                        child: LayoutBuilder(
-                          builder: (context, constraints) {
-                            final size = math.min(
-                              constraints.maxWidth - 16,
-                              math.max(120.0, constraints.maxHeight - 12),
-                            );
-                            return Center(
-                                child: _Cover(track: track, size: size));
-                          },
-                        ),
-                      ),
-                      const SizedBox(height: 18),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 4),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.center,
-                          children: [
-                            Expanded(
+                child: LayoutBuilder(
+                    builder: (context, bounds) => SingleChildScrollView(
+                        physics: const ClampingScrollPhysics(),
+                        child: SizedBox(
+                            height: math.max(bounds.maxHeight, 540),
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(24, 6, 24, 10),
                               child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Text(
-                                    track.title,
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: T.display
-                                        .copyWith(fontSize: 26, height: 1.15),
+                                  RiseIn(
+                                      index: 0,
+                                      sheet: true,
+                                      child: _TopBar(track: track)),
+                                  Expanded(
+                                    child: LayoutBuilder(
+                                      builder: (context, constraints) {
+                                        final size = math.min(
+                                          math.min(
+                                              300.0,
+                                              MediaQuery.sizeOf(context).width *
+                                                  .76),
+                                          math.min(
+                                              MediaQuery.sizeOf(context)
+                                                      .height *
+                                                  .34,
+                                              math.max(0.0,
+                                                  constraints.maxHeight - 12)),
+                                        );
+                                        return Center(
+                                            child: RiseIn(
+                                                index: 1,
+                                                sheet: true,
+                                                child: _Cover(
+                                                    track: track, size: size)));
+                                      },
+                                    ),
                                   ),
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    track.artist,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: T.body.copyWith(color: Pal.inkSoft),
-                                  ),
+                                  const SizedBox(height: 18),
+                                  RiseIn(
+                                      index: 2,
+                                      sheet: true,
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 4),
+                                        child: Row(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.center,
+                                          children: [
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Text(
+                                                    track.title,
+                                                    maxLines: 2,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: T.display.copyWith(
+                                                        fontSize: 26,
+                                                        height: 1.15),
+                                                  ),
+                                                  const SizedBox(height: 6),
+                                                  Text(
+                                                    track.artist,
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: T.body.copyWith(
+                                                        color: Pal.inkSoft),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                            const SizedBox(width: 12),
+                                            _LikeButton(
+                                              liked:
+                                                  collections.isLiked(track.id),
+                                              onTap: () =>
+                                                  collections.toggleLike(track),
+                                            ),
+                                          ],
+                                        ),
+                                      )),
+                                  const SizedBox(height: 12),
+                                  RiseIn(
+                                      index: 3,
+                                      sheet: true,
+                                      child: _Progress(player: player)),
+                                  const SizedBox(height: 10),
+                                  RiseIn(
+                                      index: 4,
+                                      sheet: true,
+                                      child: FittedBox(
+                                          fit: BoxFit.scaleDown,
+                                          child: SizedBox(
+                                              width: 342,
+                                              child:
+                                                  _Controls(player: player)))),
+                                  const SizedBox(height: 14),
+                                  const RiseIn(
+                                      index: 5,
+                                      sheet: true,
+                                      child: _BottomRow()),
                                 ],
                               ),
-                            ),
-                            const SizedBox(width: 12),
-                            _LikeButton(
-                              liked: collections.isLiked(track.id),
-                              onTap: () => collections.toggleLike(track),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      _Progress(player: player),
-                      const SizedBox(height: 10),
-                      _Controls(player: player),
-                      const SizedBox(height: 14),
-                      _BottomRow(),
-                    ],
-                  ),
-                ),
+                            )))),
               ),
             ],
           );
@@ -318,14 +342,20 @@ class _Cover extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AnimatedSwitcher(
-      duration: const Duration(milliseconds: 420),
-      switchInCurve: Curves.easeOutCubic,
+      duration: const Duration(seconds: 1),
+      switchInCurve: Pal.out,
+      transitionBuilder: (child, animation) => AnimatedBuilder(
+        animation: animation,
+        child: child,
+        builder: (context, item) =>
+            motionFrame(item!, animation.value, rise: 0, scale: .8, blur: 14),
+      ),
       child: Container(
         key: ValueKey<String>(track.id),
         width: size,
         height: size,
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(28),
+          borderRadius: BorderRadius.circular(48),
           boxShadow: [
             BoxShadow(
               color: inkA(Colors.black, 0.55),
@@ -340,16 +370,16 @@ class _Cover extends StatelessWidget {
             Positioned.fill(
               child: ArtImage(
                 artPath: track.artPath,
-                seed: track.album,
+                seed: track.id,
                 cacheWidthPx: 900,
-                borderRadius: BorderRadius.circular(28),
+                borderRadius: BorderRadius.circular(48),
               ),
             ),
             // Glass sheen across the artwork.
             Positioned.fill(
               child: IgnorePointer(
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(28),
+                  borderRadius: BorderRadius.circular(48),
                   child: DecoratedBox(
                     decoration: BoxDecoration(
                       gradient: LinearGradient(
@@ -368,10 +398,14 @@ class _Cover extends StatelessWidget {
               ),
             ),
             Positioned.fill(
+              left: 14,
+              top: 14,
+              right: 14,
+              bottom: 14,
               child: IgnorePointer(
                 child: DecoratedBox(
                   decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(28),
+                    borderRadius: BorderRadius.circular(48),
                     border: Border.all(color: inkA(Colors.white, 0.16)),
                   ),
                 ),
@@ -460,6 +494,7 @@ class _ProgressState extends State<_Progress> {
           children: [
             LiquidSlider(
               value: _scrub ?? fraction,
+              white: true,
               onScrub: (value) => setState(() => _scrub = value),
               onSeek: (value) {
                 setState(() => _scrub = null);
@@ -564,11 +599,7 @@ class _PlayButton extends StatelessWidget {
                   spreadRadius: -8),
             ],
           ),
-          child: Icon(
-            player.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
-            size: 36,
-            color: Pal.ink,
-          ),
+          child: PlayGlyph(playing: player.isPlaying, size: 36),
         ),
       ),
     );

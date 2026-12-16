@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
 
+import '../theme/glass_tuning.dart';
+
 /// Where lyric text comes from.
 enum LyricsSource {
   lrclib('LRCLIB'),
@@ -25,7 +27,9 @@ class SettingsService extends ChangeNotifier {
   bool _normalize = false;
 
   bool _albumColorBackground = true;
-  double _glassIntensity = 1.0;
+  GlassTuning _glassTuning = const GlassTuning();
+  bool _movingBackground = true;
+  bool _beatPulse = true;
 
   bool get autoLyrics => _autoLyrics;
   LyricsSource get lyricsSource => _lyricsSource;
@@ -35,7 +39,15 @@ class SettingsService extends ChangeNotifier {
   bool get normalize => _normalize;
 
   bool get albumColorBackground => _albumColorBackground;
-  double get glassIntensity => _glassIntensity;
+
+  /// Live glass material parameters, mirrored by the Library tuner.
+  GlassTuning get glassTuning => _glassTuning;
+
+  /// The aurora drifts on its own. Turning this off freezes the field.
+  bool get movingBackground => _movingBackground;
+
+  /// Background blobs swell with the beat while audio plays.
+  bool get beatPulse => _beatPulse;
 
   set autoLyrics(bool value) {
     if (value == _autoLyrics) return;
@@ -74,10 +86,23 @@ class SettingsService extends ChangeNotifier {
     notifyListeners();
   }
 
-  set glassIntensity(double value) {
-    final next = value.clamp(0.55, 1.4).toDouble();
-    if ((next - _glassIntensity).abs() < 0.001) return;
-    _glassIntensity = next;
+  set glassTuning(GlassTuning value) {
+    if (value == _glassTuning) return;
+    _glassTuning = value;
+    notifyListeners();
+  }
+
+  void resetGlassTuning() => glassTuning = const GlassTuning();
+
+  set movingBackground(bool value) {
+    if (value == _movingBackground) return;
+    _movingBackground = value;
+    notifyListeners();
+  }
+
+  set beatPulse(bool value) {
+    if (value == _beatPulse) return;
+    _beatPulse = value;
     notifyListeners();
   }
 }

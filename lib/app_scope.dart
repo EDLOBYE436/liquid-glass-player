@@ -5,6 +5,7 @@ import 'services/audio_effects.dart';
 import 'services/collections_service.dart';
 import 'services/lyrics_service.dart';
 import 'services/music_library.dart';
+import 'services/motion_service.dart';
 import 'services/palette_service.dart';
 import 'services/player_service.dart';
 import 'services/settings_service.dart';
@@ -22,6 +23,7 @@ class AppScope extends InheritedWidget {
     required this.lyrics,
     required this.palette,
     required this.effects,
+    required this.motion,
     required super.child,
   });
 
@@ -33,6 +35,7 @@ class AppScope extends InheritedWidget {
   final LyricsService lyrics;
   final PaletteService palette;
   final AudioEffectsService effects;
+  final MotionService motion;
 
   static AppScope of(BuildContext context) {
     final scope = context.dependOnInheritedWidgetOfExactType<AppScope>();
@@ -57,5 +60,6 @@ class AppScope extends InheritedWidget {
       oldWidget.collections != collections ||
       oldWidget.lyrics != lyrics ||
       oldWidget.palette != palette ||
-      oldWidget.effects != effects;
+      oldWidget.effects != effects ||
+      oldWidget.motion != motion;
 }

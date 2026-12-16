@@ -111,8 +111,8 @@ class _LyricsScreenState extends State<LyricsScreen> {
               settings.lyricsSource == LyricsSource.off
                   ? 'Off'
                   : settings.lyricsSource == LyricsSource.local
-                  ? 'Local .lrc'
-                  : 'LRCLIB',
+                      ? 'Local .lrc'
+                      : 'LRCLIB',
               style: T.caption.copyWith(fontSize: 11, color: Pal.inkSoft),
             ),
           ),
@@ -276,23 +276,28 @@ class _Line extends StatelessWidget {
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 260),
+        duration: const Duration(milliseconds: 500),
         curve: Curves.easeOut,
         padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 6),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            AnimatedDefaultTextStyle(
-              duration: const Duration(milliseconds: 260),
-              curve: Curves.easeOut,
-              style: T.display.copyWith(
-                fontSize: active ? 24 : 19,
-                height: 1.32,
-                letterSpacing: -0.4,
-                color: active ? Pal.ink : inkA(Pal.ink, 0.34),
-              ),
-              child: Text(line.text),
-            ),
+            AnimatedScale(
+                scale: active ? 1.06 : 1,
+                alignment: Alignment.centerLeft,
+                duration: const Duration(milliseconds: 700),
+                curve: Pal.spring,
+                child: AnimatedDefaultTextStyle(
+                  duration: const Duration(milliseconds: 500),
+                  curve: Curves.easeOut,
+                  style: T.display.copyWith(
+                    fontSize: active ? 24 : 19,
+                    height: 1.32,
+                    letterSpacing: -0.4,
+                    color: active ? Pal.ink : inkA(Pal.ink, 0.34),
+                  ),
+                  child: Text(line.text),
+                )),
             if (showTranslation && translation != null) ...[
               const SizedBox(height: 4),
               Text(

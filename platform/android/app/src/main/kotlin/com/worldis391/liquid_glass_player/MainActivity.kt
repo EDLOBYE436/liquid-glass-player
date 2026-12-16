@@ -7,6 +7,10 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.media.AudioAttributes
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
@@ -21,6 +25,7 @@ import android.provider.Settings
 import android.util.Size
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileOutputStream
@@ -35,9 +40,24 @@ class MainActivity : FlutterActivity() {
     private companion object {
         const val CHANNEL = "com.worldis391/liquidmusic"
         const val PERMISSION_REQUEST = 1144
+        const val PICK_AUDIO = 1145
     }
 
+    private var pendingImport: MethodChannel.Result? = null
     private var pendingPermission: MethodChannel.Result? = null
+    private var motionSink: EventChannel.EventSink? = null
+    private var sensorManager: SensorManager? = null
+    private var accelerometer: Sensor? = null
+
+    private val motionListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent) {
+            val x = (-event.values[0] / 9.81f).coerceIn(-1f, 1f)
+            val y = (-event.values[1] / 9.81f).coerceIn(-1f, 1f)
+            motionSink?.success(mapOf("x" to x, "y" to y))
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -51,6 +71,12 @@ class MainActivity : FlutterActivity() {
                         openAppSettings()
                         result.success(true)
                     }
+                    "importAudioFiles" -> pickAudio(result)
+                    "openYouTube" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val url = args?.get("url") as? String ?: ""
+                        result.success(openYouTube(url))
+                    }
                     "scanSongs" -> MusicEngine.scan { songs -> result.success(songs) }
                     else -> {
                         if (!MusicEngine.handle(call.method, call.arguments, result)) {
@@ -59,6 +85,74 @@ class MainActivity : FlutterActivity() {
                     }
                 }
             }
+
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, "com.worldis391/motion")
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    motionSink = events
+                    sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+                    accelerometer = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+                    accelerometer?.let {
+                        sensorManager?.registerListener(motionListener, it, SensorManager.SENSOR_DELAY_GAME)
+                    }
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    sensorManager?.unregisterListener(motionListener)
+                    motionSink = null
+                }
+            })
+    }
+
+    private fun openYouTube(url: String): Boolean {
+        val uri = Uri.parse(url)
+        if (uri.scheme != "https" || uri.authority != "www.youtube.com") return false
+        for (target in listOf("com.google.android.youtube", null)) {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage(target))
+                return true
+            } catch (_: android.content.ActivityNotFoundException) {
+                // A browser can handle the link if YouTube is absent.
+            } catch (_: SecurityException) {
+                // Some device profiles restrict specific packages.
+            }
+        }
+        return false
+    }
+
+    private fun pickAudio(result: MethodChannel.Result) {
+        if (pendingImport != null) {
+            result.error("import_busy", "The file picker is already open.", null)
+            return
+        }
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "audio/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        pendingImport = result
+        try {
+            startActivityForResult(intent, PICK_AUDIO)
+        } catch (error: RuntimeException) {
+            pendingImport = null
+            result.error("picker_unavailable", "Could not open the audio picker.", error.message)
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != PICK_AUDIO) return
+        val result = pendingImport ?: return
+        pendingImport = null
+        val uris = linkedSetOf<Uri>()
+        if (resultCode == RESULT_OK) {
+            data?.data?.let { uris.add(it) }
+            data?.clipData?.let { clips ->
+                for (i in 0 until clips.itemCount) clips.getItemAt(i).uri?.let { uris.add(it) }
+            }
+        }
+        MusicEngine.importFiles(uris, result)
     }
 
     private fun hasMediaPermission(): Boolean {
@@ -133,6 +227,57 @@ object MusicEngine {
 
     fun attach(context: Context) {
         appContext = context.applicationContext
+    }
+
+    fun importFiles(uris: Set<Uri>, result: MethodChannel.Result) {
+        val context = appContext
+        if (context == null || uris.isEmpty()) {
+            result.success(emptyList<Any>())
+            return
+        }
+        io.execute {
+            val songs = uris.mapNotNull { uri ->
+                val reader = MediaMetadataRetriever()
+                try {
+                    reader.setDataSource(context, uri)
+                    fun field(key: Int) = reader.extractMetadata(key)?.trim()?.takeIf { it.isNotEmpty() }
+                    val duration = field(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                        ?: return@mapNotNull null
+                    val name = context.contentResolver.query(
+                        uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null
+                    )?.use { if (it.moveToFirst()) it.getString(0) else null }
+                    val artist = field(MediaMetadataRetriever.METADATA_KEY_ARTIST) ?: "Unknown artist"
+                    val album = field(MediaMetadataRetriever.METADATA_KEY_ALBUM) ?: "Files"
+                    val artPath = runCatching {
+                        reader.embeddedPicture?.let { bytes ->
+                            File(context.cacheDir, "cover-" + uri.hashCode() + ".jpg").apply {
+                                writeBytes(bytes)
+                            }.absolutePath
+                        }
+                    }.getOrNull()
+                    val mediaUri = if (Build.VERSION.SDK_INT >= 29) {
+                        runCatching { MediaStore.getMediaUri(context, uri) }.getOrNull()
+                    } else null
+                    mapOf(
+                        "id" to (mediaUri?.lastPathSegment ?: uri.toString()),
+                        "uri" to uri.toString(),
+                        "title" to (field(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                            ?: name?.substringBeforeLast('.') ?: "Audio"),
+                        "artist" to artist, "album" to album,
+                        "albumId" to "files:$album|$artist",
+                        "durationMs" to duration, "artPath" to artPath
+                    )
+                } catch (_: Exception) {
+                    null
+                } finally {
+                    runCatching { reader.release() }
+                }
+            }
+            main.post {
+                if (songs.isEmpty()) result.error("import_failed", "No readable audio files.", null)
+                else result.success(songs)
+            }
+        }
     }
 
     /** Returns true when the method belonged to the player. */

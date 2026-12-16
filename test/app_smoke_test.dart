@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:liquid_glass_player/app.dart';
+import 'package:liquid_glass_player/widgets/glass_nav_bar.dart';
+import 'package:liquid_glass_player/widgets/transitions.dart';
 import 'package:liquid_glass_player/widgets/mini_player.dart';
 
 /// End-to-end widget smoke test with the native media bridge mocked out.
@@ -14,6 +16,10 @@ void main() {
 
   const channel = MethodChannel('com.worldis391/liquidmusic');
   final calls = <String>[];
+  bool permitted = true;
+  bool openResult = true;
+  final urls = <Uri>[];
+  bool playing = false;
 
   const songs = <Map<String, Object?>>[
     {
@@ -50,20 +56,34 @@ void main() {
 
   setUp(() {
     calls.clear();
+    urls.clear();
+    permitted = openResult = true;
+    playing = false;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
       calls.add(call.method);
       switch (call.method) {
         case 'hasMediaPermission':
         case 'requestMediaPermission':
-          return true;
+          return permitted;
+        case 'openYouTube':
+          urls.add(Uri.parse((call.arguments as Map)['url'] as String));
+          return openResult;
+        case 'pause':
+          playing = false;
+          return null;
+        case 'resume':
+          playing = true;
+          return null;
+        case 'importAudioFiles':
         case 'scanSongs':
           return songs;
         case 'play':
+          playing = true;
           return true;
         case 'state':
           return <String, Object?>{
-            'playing': true,
+            'playing': playing,
             'positionMs': 42000,
             'durationMs': 185000,
             'completed': false,
@@ -76,7 +96,14 @@ void main() {
     });
   });
 
+  const motion = MethodChannel('com.worldis391/motion');
+  setUp(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(motion, (call) async => null);
+  });
   tearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(motion, null);
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, null);
   });
@@ -101,15 +128,12 @@ void main() {
     await tester.pumpWidget(const LiquidPlayerApp());
     await settle(tester);
 
-    // Library is the landing tab and the fake scan reached it.
-    expect(find.text('Library'), findsWidgets);
-    expect(find.text('Albums'), findsOneWidget);
-    expect(find.text('First Light'), findsWidgets);
-
-    // Songs tab lists the scanned tracks.
-    await tester.tap(find.byIcon(Icons.graphic_eq_rounded));
+    expect(find.text('Home'), findsNWidgets(2));
+    expect(find.text('Alpha Bright'), findsOneWidget);
+    expect(calls, contains('scanSongs'));
+    await tester.tap(find.text('Add music from device'));
     await settle(tester);
-    expect(find.text('Alpha Bright'), findsWidgets);
+    expect(calls, contains('importAudioFiles'));
 
     // Play the first track.
     await tester.tap(find.text('Alpha Bright').first);
@@ -145,23 +169,98 @@ void main() {
     expect(find.text('NOW PLAYING'), findsOneWidget);
     await tapBack(tester);
 
-    // Close Now Playing, switch back to Library, then open Settings.
     await tester.tap(find.byIcon(Icons.keyboard_arrow_down_rounded));
     await settle(tester);
-    await tester.tap(find.byIcon(Icons.library_music_rounded));
+    await tester.tap(find.text('Library'));
     await settle(tester);
-    await tester.tap(find.byIcon(Icons.settings_rounded));
+    expect(find.text('Refraction'), findsOneWidget);
+    expect(find.text('190%'), findsOneWidget);
+    await tester.drag(find.byType(ListView).first, const Offset(0, -470));
+    await settle(tester);
+    expect(
+        tester.widget<GlassNavBar>(find.byType(GlassNavBar)).compact, isTrue);
+    await tester.tap(find.text('All settings'));
     await settle(tester);
     expect(find.text('Settings'), findsWidgets);
     expect(find.text('Crossfade'), findsOneWidget);
+    expect(find.text('Session saved'), findsNothing);
     await tapBack(tester);
-
-    // Connect YouTube card.
-    await tester.tap(find.text('Connect YouTube'));
+    await tester.tap(find.byKey(const ValueKey('tab-1')));
     await settle(tester);
-    expect(find.text('Continue with Google'), findsOneWidget);
+    expect(find.text('Search YouTube'), findsWidgets);
+    await tester.tap(find.text('Your playlists'));
+    await settle(tester);
+    expect(urls.last.path, '/feed/playlists');
+    expect(calls, contains('pause'));
 
     // Tear the app down so no periodic timer survives the test.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await settle(tester, 4);
+  });
+
+  testWidgets('permission denied still allows links, playlists and search',
+      (tester) async {
+    permitted = false;
+    await tester.pumpWidget(const LiquidPlayerApp());
+    await settle(tester);
+    expect(find.text('Music access needed'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('tab-1')));
+    await settle(tester);
+    expect(calls, isNot(contains('scanSongs')));
+    Future<void> submit(String query) async {
+      await tester.enterText(find.byType(TextField), query);
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await settle(tester);
+    }
+
+    await submit('https://youtu.be/dQw4w9WgXcQ?list=PLabc&index=7&t=90');
+    expect(urls.single.path, '/watch');
+    expect(urls.single.queryParameters,
+        {'v': 'dQw4w9WgXcQ', 'list': 'PLabc', 'index': '7', 't': '90'});
+    await submit('https://youtube.com.evil.invalid/watch?v=dQw4w9WgXcQ');
+    expect(urls, hasLength(1));
+    expect(find.textContaining('Paste a YouTube'), findsOneWidget);
+    if (const String.fromEnvironment('YOUTUBE_API_KEY') == '') {
+      await submit('  qo‘shiq & pop  ');
+      expect(urls.last.queryParameters, {'search_query': 'qo‘shiq & pop'});
+    }
+    openResult = false;
+    await submit('youtube.com/playlist?list=PL123');
+    expect(find.textContaining('Could not open YouTube'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await settle(tester, 4);
+  });
+
+  testWidgets(
+      'indicator centers on all three destinations and cover stops on pause',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(const LiquidPlayerApp());
+    await settle(tester);
+    for (final name in ['Home', 'YouTube', 'Library', 'Home']) {
+      final tab = find.descendant(
+          of: find.byType(GlassNavBar), matching: find.text(name));
+      await tester.tap(tab);
+      await settle(tester);
+      expect(tester.getCenter(find.byKey(const ValueKey('nav-indicator'))).dx,
+          closeTo(tester.getCenter(tab).dx, .5));
+    }
+    await tester.tap(find.text('Alpha Bright'));
+    await settle(tester);
+    final disc = find.descendant(
+        of: find.byType(MiniPlayer), matching: find.byType(RotationTransition));
+    double turns() => tester.widget<RotationTransition>(disc).turns.value;
+    final before = turns();
+    await tester.pump(const Duration(milliseconds: 900));
+    expect(turns() - before, closeTo(.1, .001));
+    await tester.tap(find.byType(PlayGlyph));
+    await tester.pump();
+    final paused = turns();
+    await tester.pump(const Duration(seconds: 1));
+    expect(turns(), paused);
     await tester.pumpWidget(const SizedBox.shrink());
     await settle(tester, 4);
   });

@@ -2,8 +2,6 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
-import '../theme/palette.dart';
-
 /// Album artwork with a deterministic gradient fallback.
 ///
 /// [cacheWidthPx] caps decoded pixels: a 300-item grid of full-size covers is
@@ -27,19 +25,26 @@ class ArtImage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final path = artPath;
-    return ClipRRect(
-      borderRadius: borderRadius,
-      child: path == null
-          ? _Fallback(seed: seed)
-          : Image.file(
-              File(path),
-              fit: fit,
-              cacheWidth: cacheWidthPx,
-              filterQuality: FilterQuality.medium,
-              gaplessPlayback: true,
-              errorBuilder: (context, error, stack) => _Fallback(seed: seed),
-            ),
-    );
+    return DecoratedBox(
+        position: DecorationPosition.foreground,
+        decoration: BoxDecoration(
+          borderRadius: borderRadius,
+          border: Border.all(color: Colors.white.withAlpha(108), width: 1.2),
+        ),
+        child: ClipRRect(
+          borderRadius: borderRadius,
+          child: path == null
+              ? _Fallback(seed: seed)
+              : Image.file(
+                  File(path),
+                  fit: fit,
+                  cacheWidth: cacheWidthPx,
+                  filterQuality: FilterQuality.medium,
+                  gaplessPlayback: true,
+                  errorBuilder: (context, error, stack) =>
+                      _Fallback(seed: seed),
+                ),
+        ));
   }
 }
 
@@ -50,23 +55,18 @@ class _Fallback extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final hash = seed.isEmpty ? 7 : seed.codeUnits.fold<int>(7, (acc, c) => (acc * 31 + c) & 0x7fffffff);
-    final hue = hash % 360;
-    final base = HSVColor.fromAHSV(1, hue.toDouble(), 0.42, 0.34).toColor();
-    final deep = HSVColor.fromAHSV(1, (hue + 40) % 360, 0.5, 0.16).toColor();
+    final hash = seed.isEmpty
+        ? 7
+        : seed.codeUnits.fold<int>(7, (acc, c) => (acc * 31 + c) & 0x7fffffff);
+    final hue = (hash * 137) % 360;
+    final base = HSVColor.fromAHSV(1, hue.toDouble(), 0.66, 0.97).toColor();
+    final deep = HSVColor.fromAHSV(1, (hue + 67) % 360, 0.74, 0.94).toColor();
     return DecoratedBox(
       decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
           colors: [base, deep],
-        ),
-      ),
-      child: Center(
-        child: Icon(
-          Icons.music_note_rounded,
-          size: 30,
-          color: inkA(Colors.white, 0.35),
         ),
       ),
     );

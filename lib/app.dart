@@ -7,6 +7,7 @@ import 'services/audio_effects.dart';
 import 'services/collections_service.dart';
 import 'services/lyrics_service.dart';
 import 'services/music_library.dart';
+import 'services/motion_service.dart';
 import 'services/palette_service.dart';
 import 'services/player_service.dart';
 import 'services/settings_service.dart';
@@ -29,6 +30,7 @@ class _LiquidPlayerAppState extends State<LiquidPlayerApp> {
   late final LyricsService _lyrics;
   late final PaletteService _palette;
   late final AudioEffectsService _effects;
+  late final MotionService _motion;
 
   String? _lastRemembered;
 
@@ -43,6 +45,7 @@ class _LiquidPlayerAppState extends State<LiquidPlayerApp> {
     _lyrics = LyricsService();
     _palette = PaletteService();
     _effects = AudioEffectsService();
+    _motion = MotionService();
 
     _player.crossfade = _settings.crossfade;
     _settings.addListener(_onSettingsChanged);
@@ -56,7 +59,9 @@ class _LiquidPlayerAppState extends State<LiquidPlayerApp> {
   void _onSettingsChanged() {
     _player.crossfade = _settings.crossfade;
     final track = _player.current;
-    if (track != null && _settings.autoLyrics && _settings.lyricsSource != LyricsSource.off) {
+    if (track != null &&
+        _settings.autoLyrics &&
+        _settings.lyricsSource != LyricsSource.off) {
       _lyrics.lyricsFor(track, source: _settings.lyricsSource);
     }
   }
@@ -86,6 +91,7 @@ class _LiquidPlayerAppState extends State<LiquidPlayerApp> {
     _accounts.dispose();
     _collections.dispose();
     _effects.dispose();
+    _motion.dispose();
     super.dispose();
   }
 
@@ -100,6 +106,7 @@ class _LiquidPlayerAppState extends State<LiquidPlayerApp> {
       lyrics: _lyrics,
       palette: _palette,
       effects: _effects,
+      motion: _motion,
       child: MaterialApp(
         title: 'Liquid Glass',
         debugShowCheckedModeBanner: false,
@@ -112,7 +119,7 @@ class _LiquidPlayerAppState extends State<LiquidPlayerApp> {
             child: ListenableBuilder(
               listenable: _settings,
               builder: (context, _) => GlassScope(
-                value: _settings.glassIntensity,
+                tuning: _settings.glassTuning,
                 child: child ?? const SizedBox.shrink(),
               ),
             ),

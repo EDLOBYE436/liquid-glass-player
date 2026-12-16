@@ -6,12 +6,13 @@ import '../theme/palette.dart';
 import '../widgets/controls.dart';
 import '../widgets/glass.dart';
 import '../widgets/page_scaffold.dart';
+import '../widgets/transitions.dart';
 
 class EqualizerScreen extends StatelessWidget {
   const EqualizerScreen({super.key});
 
   static Route<void> route() =>
-      glassRoute<void>((_) => const EqualizerScreen());
+      playerSheet(const EqualizerScreen(), compact: true);
 
   @override
   Widget build(BuildContext context) {
@@ -33,8 +34,8 @@ class EqualizerScreen extends StatelessWidget {
             children: [
               GlassPanel(
                 blur: 22,
-                tint: 0.09,
-                edgeOpacity: 0.22,
+                tint: 0.10,
+                edgeOpacity: 0.4,
                 borderRadius: BorderRadius.circular(26),
                 padding: const EdgeInsets.fromLTRB(16, 18, 16, 16),
                 child: Column(
@@ -102,8 +103,8 @@ class EqualizerScreen extends StatelessWidget {
               if (!effects.available)
                 GlassPanel(
                   blur: 16,
-                  tint: 0.06,
-                  edgeOpacity: 0.16,
+                  tint: 0.08,
+                  edgeOpacity: 0.3,
                   borderRadius: BorderRadius.circular(24),
                   padding: const EdgeInsets.all(18),
                   child: Column(
@@ -115,7 +116,7 @@ class EqualizerScreen extends StatelessWidget {
                               size: 18, color: Pal.amber),
                           const SizedBox(width: 8),
                           Expanded(
-                            child: Text('No system equalizer here',
+                            child: Text('No equalizer on this device',
                                 style: T.title.copyWith(fontSize: 15)),
                           ),
                         ],
@@ -123,9 +124,8 @@ class EqualizerScreen extends StatelessWidget {
                       const SizedBox(height: 8),
                       Text(
                         effects.loaded
-                            ? 'This platform does not expose an equalizer the native player can '
-                                'attach to. On Android the system Equalizer effect is used; AVPlayer '
-                                'on iOS has no equivalent hook in this build. Volume below still works.'
+                            ? 'This device did not expose an equalizer to the app, so the bands '
+                                'are disabled. Playback itself is unaffected.'
                             : 'Checking the audio effect chain…',
                         style: T.caption.copyWith(height: 1.5),
                       ),
@@ -135,49 +135,46 @@ class EqualizerScreen extends StatelessWidget {
               else
                 GlassPanel(
                   blur: 18,
-                  tint: 0.06,
-                  edgeOpacity: 0.18,
+                  tint: 0.08,
+                  edgeOpacity: 0.34,
                   borderRadius: BorderRadius.circular(26),
                   padding: const EdgeInsets.fromLTRB(10, 18, 10, 14),
                   child: Opacity(
                     opacity: effects.enabled ? 1 : 0.4,
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        for (var i = 0; i < effects.bands.length; i++)
-                          Expanded(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  _signed(effects.gains[i]),
-                                  style: T.mono.copyWith(fontSize: 11),
-                                ),
-                                const SizedBox(height: 6),
-                                EqBandSlider(
-                                  value: effects.gains[i],
-                                  min: effects.bands[i].minDb,
-                                  max: effects.bands[i].maxDb,
-                                  onChanged: (value) =>
-                                      effects.setGain(i, value),
-                                ),
-                                const SizedBox(height: 6),
-                                Text(
-                                  effects.bands[i].frequencyLabel,
-                                  style: T.caption.copyWith(fontSize: 11),
-                                ),
-                              ],
-                            ),
-                          ),
-                      ],
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final compact = effects.bands.length > 6;
+                        final row = Row(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            for (var i = 0; i < effects.bands.length; i++)
+                              compact
+                                  ? SizedBox(
+                                      width: 40,
+                                      child: _BandColumn(
+                                          effects: effects, index: i),
+                                    )
+                                  : Expanded(
+                                      child: _BandColumn(
+                                          effects: effects, index: i),
+                                    ),
+                          ],
+                        );
+                        if (!compact) return row;
+                        return SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          child: row,
+                        );
+                      },
                     ),
                   ),
                 ),
               const SectionLabel('Volume'),
               GlassPanel(
                 blur: 18,
-                tint: 0.07,
-                edgeOpacity: 0.18,
+                tint: 0.08,
+                edgeOpacity: 0.3,
                 borderRadius: BorderRadius.circular(24),
                 padding: const EdgeInsets.fromLTRB(14, 12, 14, 6),
                 child: Column(
@@ -215,15 +212,49 @@ class EqualizerScreen extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 8),
                 child: Text(
-                  'Presets are curves over the standard five bands, resampled onto whatever the '
-                  'device reports. “Custom” appears as soon as a band is moved by hand.',
-                  style: T.caption.copyWith(height: 1.45, color: Pal.inkFaint),
+                  'Equalizer works on music files from your device. YouTube plays in its own '
+                  'player. Presets are curves resampled onto the bands this device reports; '
+                  '“Custom” appears as soon as a band is moved by hand.',
+                  style: T.caption.copyWith(height: 1.5, color: Pal.inkFaint),
                 ),
               ),
             ],
           ),
         );
       },
+    );
+  }
+}
+
+class _BandColumn extends StatelessWidget {
+  const _BandColumn({required this.effects, required this.index});
+
+  final AudioEffectsService effects;
+  final int index;
+
+  @override
+  Widget build(BuildContext context) {
+    final band = effects.bands[index];
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          _signed(effects.gains[index]),
+          style: T.mono.copyWith(fontSize: 11),
+        ),
+        const SizedBox(height: 6),
+        EqBandSlider(
+          value: effects.gains[index],
+          min: band.minDb,
+          max: band.maxDb,
+          onChanged: (value) => effects.setGain(index, value),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          band.frequencyLabel,
+          style: T.caption.copyWith(fontSize: 11),
+        ),
+      ],
     );
   }
 

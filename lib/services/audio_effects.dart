@@ -32,10 +32,9 @@ class EqBand {
 /// Equalizer state.
 ///
 /// Android implements this with `android.media.audiofx.Equalizer` attached to
-/// the MediaPlayer audio session, so the bands are the ones the device really
-/// exposes (usually five, sometimes more). iOS/AVPlayer has no equalizer in
-/// this build: [available] stays false and the screen explains it instead of
-/// pretending the sliders do something.
+/// the MediaPlayer audio session; iOS builds an AVAudioEngine graph with ten
+/// AVAudioUnitEQ bands feeding an AVAudioPlayerNode. Both report their real
+/// band count and gain range, and the UI adapts to whatever comes back.
 class AudioEffectsService extends ChangeNotifier {
   AudioEffectsService({PlaybackBridge bridge = const PlaybackBridge()})
       : _bridge = bridge;
@@ -54,11 +53,9 @@ class AudioEffectsService extends ChangeNotifier {
   /// bands the device actually reports.
   static const Map<String, List<double>> presets = <String, List<double>>{
     'Flat': <double>[0, 0, 0, 0, 0],
-    'Bass Boost': <double>[7, 4, 0, 0, -1],
+    'Bass Boost': <double>[8, 4, 0, 0, -1],
     'Vocal': <double>[-3, 0, 4, 5, 2],
-    'Electronic': <double>[5, 2, -1, 3, 5],
-    'Acoustic': <double>[3, 1, 1, 3, 4],
-    'Loudness': <double>[6, 0, -2, 0, 6],
+    'Phonk': <double>[7, 3, -1, 4, 6],
   };
 
   List<EqBand> _bands = const <EqBand>[
