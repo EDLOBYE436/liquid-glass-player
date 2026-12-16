@@ -63,14 +63,17 @@ class MusicLibrary extends ChangeNotifier {
     return granted;
   }
 
-  Future<void> importFromFiles() async {
+  Future<List<Track>> importFromFiles() async {
+    var imported = const <Track>[];
     _error = null;
     try {
       final raw = await kMusicChannel
               .invokeListMethod<Map<Object?, Object?>>('importAudioFiles') ??
           const <Map<Object?, Object?>>[];
       if (raw.isNotEmpty) {
-        final imported = raw.map(Track.fromMap).where((t) => t.uri.isNotEmpty);
+        // Keep picker order for playback. The library remains alphabetical.
+        imported = List.unmodifiable(
+            raw.map(Track.fromMap).where((t) => t.uri.isNotEmpty));
         final byId = <String, Track>{
           for (final track in _tracks) track.id: track
         };
@@ -90,6 +93,7 @@ class MusicLibrary extends ChangeNotifier {
       _error = e.toString();
     }
     notifyListeners();
+    return _error == null ? imported : const <Track>[];
   }
 
   Future<void> refresh() async {

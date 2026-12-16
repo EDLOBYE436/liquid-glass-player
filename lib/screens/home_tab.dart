@@ -32,6 +32,32 @@ class _HomeTabState extends State<HomeTab> {
     super.dispose();
   }
 
+  Future<void> _addMusic() async {
+    final scope = AppScope.read(context);
+    final imported = await scope.library.importFromFiles();
+    if (!mounted || imported.isEmpty) return;
+    if (_searching) _toggleSearch();
+    if (!scope.player.isPlaying) {
+      await scope.player.playTracks(imported);
+      return;
+    }
+    final label = imported.length == 1
+        ? imported.first.title
+        : '${imported.length} songs';
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content:
+            Text('Added $label', maxLines: 2, overflow: TextOverflow.ellipsis),
+        action: SnackBarAction(
+          label: 'Play now',
+          onPressed: () {
+            if (mounted) scope.player.playTracks(imported);
+          },
+        ),
+      ));
+  }
+
   void _toggleSearch() {
     setState(() {
       _searching = !_searching;
@@ -100,7 +126,7 @@ class _HomeTabState extends State<HomeTab> {
                   physics: const AlwaysScrollableScrollPhysics(),
                   padding: EdgeInsets.fromLTRB(20, 6, 20, widget.bottomInset),
                   children: [
-                    _AddMusicPill(onTap: library.importFromFiles),
+                    _AddMusicPill(onTap: _addMusic),
                     const SizedBox(height: 14),
                     if (library.error != null)
                       Text(library.error!,

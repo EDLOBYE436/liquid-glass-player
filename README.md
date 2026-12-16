@@ -26,7 +26,10 @@ sinxron matnlar, albom muqovalari va ekvalayzer bilan ishlaydi.
 
 iPhone’da Files → On My iPhone → Liquid Glass papkasi va uning ichki
 papkalari skanerlanadi. Boshqa papkadan tanlangan treklar ilovaning
-ImportedAudio papkasiga ko‘chiriladi. Apple Music kutubxonasi o‘qilmaydi.
+ImportedAudio papkasiga ko‘chiriladi. Pleyer to‘xtagan bo‘lsa, tanlangan
+fayllar darhol navbat bilan ijro etiladi. Musiqa allaqachon chalayotgan
+bo‘lsa, yangi qo‘shiqni boshlash uchun Play now tugmasini bosing.
+Apple Music kutubxonasi o‘qilmaydi.
 Odatda AVAudioPlayer ishlatiladi. EQ yoqilganida va diapazonlar
 o‘zgartirilganda AVAudioEngine va o‘n diapazonli AVAudioUnitEQ ishlaydi.
 Ijro xatosi va qayta urinish tugmasi ilovada ko‘rinadi.

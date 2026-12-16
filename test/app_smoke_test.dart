@@ -58,7 +58,11 @@ void main() {
     },
   ];
 
+  var selected = songs;
+  final played = <String>[];
   setUp(() {
+    selected = songs;
+    played.clear();
     calls.clear();
     urls.clear();
     levels.clear();
@@ -87,9 +91,11 @@ void main() {
           playing = true;
           return null;
         case 'importAudioFiles':
+          return selected;
         case 'scanSongs':
           return songs;
         case 'play':
+          played.add((call.arguments as Map)['uri'] as String);
           if (decodeFails) {
             throw PlatformException(
                 code: 'audio_play', message: 'Audio decoder failed');
@@ -133,6 +139,44 @@ void main() {
     await tester.tap(find.byIcon(Icons.arrow_back_ios_new_rounded).last);
     await settle(tester);
   }
+
+  testWidgets(
+      'Files starts selected audio in order, skips cancel and preserves active playback',
+      (tester) async {
+    await tester.pumpWidget(const LiquidPlayerApp());
+    await settle(tester);
+    Future<void> pick(List<Map<String, Object?>> tracks) async {
+      selected = tracks;
+      await tester.tap(find.text('Add music from device'));
+      await settle(tester, 4);
+    }
+
+    await pick([]);
+    expect(played, isEmpty);
+    const uri = 'file:///Documents/ImportedAudio/Z%20%23%20tune.m4a';
+    final track = {
+      ...songs[0],
+      'id': 'new-audio',
+      'title': 'ZZZ tune',
+      'uri': uri
+    };
+    await pick([track, songs[1]]);
+    expect(played, [uri]);
+    expect(playing, isTrue);
+    expect(find.byType(MiniPlayer), findsOneWidget);
+    finished = true;
+    await tester.pump(const Duration(milliseconds: 300));
+    finished = false;
+    await settle(tester, 3);
+    expect(played, [uri, songs[1]['uri']]);
+    await pick([songs[2]]);
+    expect(played, hasLength(2));
+    await tester.tap(find.text('Play now'));
+    await settle(tester, 4);
+    expect(played.last, songs[2]['uri']);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await settle(tester, 2);
+  });
 
   testWidgets('boots, scans, plays and opens every screen', (tester) async {
     tester.view.physicalSize = const Size(1170, 2532);
