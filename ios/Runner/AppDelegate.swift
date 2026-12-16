@@ -128,12 +128,6 @@ final class MusicBridge: NSObject, UIDocumentPickerDelegate, AVAudioPlayerDelega
       }
       UserDefaults.standard.set(data, forKey: "liquid.youtube.library.v1")
       result(true)
-    case "openBraveStore":
-      guard let store = URL(string: "https://apps.apple.com/app/id1052879175") else {
-        result(false)
-        return
-      }
-      UIApplication.shared.open(store, options: [:]) { result($0) }
     case "openYouTube":
       let args = call.arguments as? [String: Any]
       guard let raw = args?["url"] as? String, let url = YouTubeDestination.validate(raw),
@@ -143,24 +137,11 @@ final class MusicBridge: NSObject, UIDocumentPickerDelegate, AVAudioPlayerDelega
         result(false)
         return
       }
-      if args?["useBrave"] as? Bool == true {
-        guard let destination = YouTubeDestination.brave(url) else {
-          result(false)
-          return
-        }
-        UIApplication.shared.open(destination, options: [:]) { [weak self] opened in
-          if opened {
-            self?.pause()
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-          }
-          result(opened)
-        }
-        return
-      }
+      let listening = args?["listening"] as? Bool == true
       let screen: UIViewController
       if let media = YouTubeMedia(url, queue: args?["queue"] as? [String] ?? []), media.playlist != "LL", media.playlist != "WL",
          args?["website"] as? Bool != true {
-        let player = YouTubePlayerController(url: url, media: media)
+        let player = YouTubePlayerController(url: url, media: media, listening: listening)
         let nav = UINavigationController(rootViewController: player)
         nav.overrideUserInterfaceStyle = .dark
         nav.navigationBar.tintColor = .white
@@ -651,13 +632,6 @@ enum YouTubeDestination {
     }
   }
 
-  static func brave(_ url: URL) -> URL? {
-    guard validate(url.absoluteString) != nil, YouTubeMedia(url) != nil,
-          let encoded = url.absoluteString.addingPercentEncoding(withAllowedCharacters: .alphanumerics)
-          else { return nil }
-    return URL(string: "brave://open-url?url=" + encoded)
-  }
-
   static func browser(for url: URL) -> SFSafariViewController {
     let browser = SFSafariViewController(url: url)
     browser.preferredBarTintColor = UIColor(red: 0.08, green: 0.05, blue: 0.16, alpha: 1)
@@ -767,8 +741,13 @@ final class YouTubePlayerController: UIViewController, WKNavigationDelegate {
   private let media: YouTubeMedia
   private var webView: WKWebView?
   private var leaving = false
+  private var listening: Bool
+  private var activeURL: URL
+  private var ownsSession = false
 
-  init(url: URL, media: YouTubeMedia) {
+  init(url: URL, media: YouTubeMedia, listening: Bool = false) {
+    self.listening = listening
+    self.activeURL = url
     self.url = url
     self.media = media
     super.init(nibName: nil, bundle: nil)
@@ -784,10 +763,22 @@ final class YouTubePlayerController: UIViewController, WKNavigationDelegate {
       target: self, action: #selector(close))
     navigationItem.rightBarButtonItem = UIBarButtonItem(title: "YouTube site",
       style: .plain, target: self, action: #selector(useSite))
-    let configuration = WKWebViewConfiguration()
-    configuration.allowsInlineMediaPlayback = true
-    configuration.mediaTypesRequiringUserActionForPlayback = []
-    configuration.allowsPictureInPictureMediaPlayback = false
+    if listening { showListeningPage(url) }
+    else { showEmbeddedPlayer() }
+  }
+
+  static func listeningConfiguration() -> WKWebViewConfiguration {
+    let config = WKWebViewConfiguration()
+    config.allowsInlineMediaPlayback = true
+    config.allowsPictureInPictureMediaPlayback = true
+    config.allowsAirPlayForMediaPlayback = true
+    config.websiteDataStore = .default()
+    config.mediaTypesRequiringUserActionForPlayback = []
+    if #available(iOS 16.0, *) { config.preferences.isElementFullscreenEnabled = true }
+    return config
+  }
+
+  private func attach(_ configuration: WKWebViewConfiguration) -> WKWebView {
     let player = WKWebView(frame: .zero, configuration: configuration)
     player.isOpaque = false
     player.navigationDelegate = self
@@ -800,6 +791,57 @@ final class YouTubePlayerController: UIViewController, WKNavigationDelegate {
       player.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
     ])
     webView = player
+    return player
+  }
+
+  // Keep the normal YouTube watch page and its media controls in the app.
+  // WebKit and the website decide whether that media can continue on lock.
+  private func showListeningPage(_ link: URL) {
+    guard !leaving, YouTubeDestination.validate(link.absoluteString) != nil,
+          YouTubeMedia(link) != nil else { return }
+    releasePlayer()
+    activeURL = link
+    listening = true
+    title = "Listening mode"
+    navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Player", style: .plain,
+      target: self, action: #selector(returnToPlayer))
+    let player = attach(Self.listeningConfiguration())
+    player.allowsBackForwardNavigationGestures = true
+    do {
+      try Self.activateListeningAudio()
+      ownsSession = true
+    } catch {
+      let e = error as NSError
+      let warning = UIAlertController(title: "Audio session unavailable",
+        message: "\(e.domain) \(e.code). \(e.localizedDescription)", preferredStyle: .alert)
+      warning.addAction(UIAlertAction(title: "OK", style: .default))
+      DispatchQueue.main.async { [weak self] in self?.present(warning, animated: true) }
+    }
+    player.load(URLRequest(url: link))
+  }
+
+  static func activateListeningAudio() throws {
+    let audio = AVAudioSession.sharedInstance()
+    try audio.setCategory(.playback, mode: .moviePlayback)
+    try audio.setActive(true)
+  }
+
+  @objc private func returnToPlayer() {
+    guard !leaving else { return }
+    releasePlayer()
+    listening = false
+    title = media.playlist == nil ? "YouTube" : "YouTube playlist"
+    navigationItem.rightBarButtonItem = UIBarButtonItem(title: "YouTube site",
+      style: .plain, target: self, action: #selector(useSite))
+    showEmbeddedPlayer()
+  }
+
+  private func showEmbeddedPlayer() {
+    let configuration = WKWebViewConfiguration()
+    configuration.allowsInlineMediaPlayback = true
+    configuration.mediaTypesRequiringUserActionForPlayback = []
+    configuration.allowsPictureInPictureMediaPlayback = false
+    let player = attach(configuration)
     guard let id = Bundle.main.bundleIdentifier?.lowercased(),
           let origin = URL(string: "https://" + id),
           let html = try? media.document(origin: origin.absoluteString) else {
@@ -810,10 +852,15 @@ final class YouTubePlayerController: UIViewController, WKNavigationDelegate {
   }
 
   private func releasePlayer() {
+    webView?.pauseAllMediaPlayback(completionHandler: nil)
     webView?.navigationDelegate = nil
     webView?.stopLoading()
     webView?.removeFromSuperview()
     webView = nil
+    if ownsSession {
+      ownsSession = false
+      try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
   }
 
   @objc private func close() {
@@ -826,20 +873,35 @@ final class YouTubePlayerController: UIViewController, WKNavigationDelegate {
     guard !leaving, let host = navigationController?.presentingViewController else { return }
     leaving = true
     releasePlayer()
-    let site = YouTubeDestination.browser(for: url)
+    let site = YouTubeDestination.browser(for: activeURL)
     dismiss(animated: false) { host.present(site, animated: false) }
   }
 
   func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+    if listening {
+      guard let destination = action.request.url else { decisionHandler(.cancel); return }
+      if action.targetFrame?.isMainFrame != false {
+        guard destination.scheme == "https", let host = destination.host,
+              host == "youtube.com" || host.hasSuffix(".youtube.com") || host == "youtu.be" else {
+          decisionHandler(.cancel)
+          if destination.host == "accounts.google.com" { useSite() }
+          return
+        }
+        if action.targetFrame == nil {
+          decisionHandler(.cancel)
+          webView.load(URLRequest(url: destination))
+          return
+        }
+      }
+      decisionHandler(.allow)
+      return
+    }
     if let request = action.request.url, request.scheme == "liquid-player", request.host == "screen-off" {
       decisionHandler(.cancel)
-      guard action.sourceFrame.isMainFrame, action.targetFrame?.isMainFrame == true, !leaving,
-            let dest = YouTubeDestination.brave(media.continuationURL(request) ?? url) else { return }
-      UIApplication.shared.open(dest, options: [:]) { [weak self] opened in
-        if opened { self?.close() }
-        else { self?.webView?.evaluateJavaScript("noBrave()", completionHandler: nil) }
-      }
+      guard action.sourceFrame.isMainFrame, action.targetFrame?.isMainFrame == true, !leaving else { return }
+      let link = media.continuationURL(request) ?? url
+      DispatchQueue.main.async { [weak self] in self?.showListeningPage(link) }
       return
     }
     if action.request.url?.scheme == "liquid-player" ||
@@ -849,6 +911,21 @@ final class YouTubePlayerController: UIViewController, WKNavigationDelegate {
       return
     }
     decisionHandler(.allow)
+  }
+
+  func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
+               withError error: Error) {
+    let e = error as NSError
+    guard e.code != NSURLErrorCancelled, !leaving, webView === self.webView else { return }
+    let dialog = UIAlertController(title: "YouTube could not load",
+      message: "\(e.domain) \(e.code). \(e.localizedDescription)", preferredStyle: .alert)
+    dialog.addAction(UIAlertAction(title: "Retry", style: .default) { [weak self] _ in
+      guard let self = self else { return }
+      if self.listening { self.showListeningPage(self.activeURL) }
+      else { self.returnToPlayer() }
+    })
+    dialog.addAction(UIAlertAction(title: "Done", style: .cancel) { [weak self] _ in self?.close() })
+    present(dialog, animated: true)
   }
 
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { useSite() }

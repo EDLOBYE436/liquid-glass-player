@@ -1,6 +1,7 @@
 import AVFoundation
 import Flutter
 import XCTest
+import WebKit
 @testable import Runner
 
 final class RunnerTests: XCTestCase {
@@ -104,12 +105,24 @@ final class RunnerTests: XCTestCase {
     let request = try XCTUnwrap(URL(string: "liquid-player://screen-off?v=M7lc1UVf-VE&index=4&t=83&list=PLother"))
     let link = try XCTUnwrap(media.continuationURL(request))
     XCTAssertEqual(link.absoluteString,"https://www.youtube.com/watch?v=M7lc1UVf-VE&list=PLexample&index=4&t=83")
-    let brave = try XCTUnwrap(YouTubeDestination.brave(link))
-    XCTAssertEqual(brave.scheme, "brave")
-    XCTAssertEqual(brave.host, "open-url")
-    XCTAssertEqual(URLComponents(url: brave, resolvingAgainstBaseURL: false)?.queryItems?.first?.value, link.absoluteString)
-    XCTAssertNil(YouTubeDestination.brave(try XCTUnwrap(URL(string: "https://example.com/watch?v=M7lc1UVf-VE"))))
+    XCTAssertNotNil(YouTubeDestination.validate(link.absoluteString))
     XCTAssertNil(media.continuationURL(try XCTUnwrap(URL(string: "liquid-player://screen-off?v=bad"))))
+  }
+
+  @MainActor
+  func testInAppListeningHasBackgroundAudioAndSystemControls() throws {
+    let config = YouTubePlayerController.listeningConfiguration()
+    XCTAssertTrue(config.allowsPictureInPictureMediaPlayback)
+    XCTAssertTrue(config.allowsAirPlayForMediaPlayback)
+    XCTAssertTrue(config.allowsInlineMediaPlayback)
+    XCTAssertTrue(config.userContentController.userScripts.isEmpty)
+    let modes = Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String]
+    XCTAssertTrue(modes?.contains("audio") == true)
+    try YouTubePlayerController.activateListeningAudio()
+    let audio = AVAudioSession.sharedInstance()
+    defer { try? audio.setActive(false, options: .notifyOthersOnDeactivation) }
+    XCTAssertEqual(audio.category, .playback)
+    XCTAssertEqual(audio.mode, .moviePlayback)
   }
 
   func testPlayerAndAccountDestinations() throws {

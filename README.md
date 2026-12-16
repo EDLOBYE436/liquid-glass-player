@@ -1,4 +1,4 @@
-# Liquid Glass Player 1.3.1
+# Liquid Glass Player 1.4
 
 Android va iPhone uchun Flutter musiqa pleyeri. Qurilmadagi audio, navbat,
 sinxron matnlar, albom muqovalari va ekvalayzer bilan ishlaydi.
@@ -42,15 +42,17 @@ pleylist uchun Open on YouTube orqali hisobingizga kiring.
 
 ## Ekran qulflanganda tinglash
 
-- Telefoningizda bepul Brave brauzeri bo‘lsa, Library → YouTube playlists
-  bo‘limida Screen off ni yoqing. Saqlangan YouTube pleylistini tanlang,
-  Brave ichida Play all ni bosing va ijro boshlanganidan keyin ekranni qulflang.
-- Liquid Glass ichida pleylist allaqachon chalayotgan bo‘lsa, Screen off
-  tugmasi joriy video, pleylist va ijro vaqtini Brave’ga uzatadi. Brauzer
-  yana Play bosishni so‘rashi mumkin. Hisobga kirish alohida bajariladi.
-- Saved videos qurilmada tuzilgan mahalliy navbat. Undan Brave’ga faqat
-  tanlangan video uzatiladi. Butun ro‘yxat uchun YouTube pleylist havolasini
-  saqlang. Brauzer, tizim yoki YouTube cheklovlari fon ijrosiga ta’sir qilishi mumkin.
+- Library → YouTube playlists ichida Screen off tugmasini yoqing va
+  ro‘yxatni tanlang. YouTube sahifasi ilovaning o‘zida ochiladi. Play yoki
+  Play all ni bosing. Qo‘shimcha ilova talab qilinmaydi.
+- Ijro vaqtida Listening mode tanlansa, ochiq video, pleylist raqami va
+  ijro vaqti ichki veb-pleyerga uzatiladi. Saved videos ichida bu rejim faqat joriy videoni ochadi.
+- iPhone’da tizim qo‘llasa, videoning PiP tugmasi videoni kichik oynaga o‘tkazadi.
+  Ekranni qulflashdan oldin ijroni boshlang. Sayt va tizim ruxsat bergan
+  hollarda qulf ekranidagi Play tugmasidan foydalanish mumkin.
+- YouTube yoki tizim fon ijrosini cheklashi mumkin. Barcha videolar uchun
+  uzluksiz ijro kafolatlanmaydi. Mahalliy fayllar iOS audio sessiyasida
+  ijro etiladi. YouTube musiqalari yuklab olinmaydi.
 
 ## Musiqa fayllari
 

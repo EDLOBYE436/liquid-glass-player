@@ -3,7 +3,6 @@ import 'package:flutter/services.dart';
 
 import '../app_scope.dart';
 import '../services/youtube_library.dart';
-import '../services/bridge.dart';
 import '../theme/palette.dart';
 import '../widgets/common.dart';
 import '../widgets/controls.dart';
@@ -12,55 +11,20 @@ import '../widgets/page_scaffold.dart';
 
 Future<void> launchYouTube(BuildContext context, Uri url,
     {bool website = false,
-    bool useBrave = false,
+    bool listening = false,
     List<String> queue = const []}) async {
   final scope = AppScope.read(context);
   final ok = await scope.accounts
-      .open(url, website: website, useBrave: useBrave, queue: queue);
+      .open(url, website: website, listening: listening, queue: queue);
   if (ok) {
     if (context.mounted) await scope.player.pause();
     return;
   }
   if (!context.mounted) return;
-  if (useBrave) {
-    final choice = await showDialog<String>(
-        context: context,
-        builder: (dialog) => AlertDialog(
-              backgroundColor: Pal.bg,
-              title: const Text('Brave could not open'),
-              content: const Text(
-                  'Install the free Brave browser for screen-off listening, or keep playing here with the screen on.'),
-              actions: [
-                TextButton(
-                    onPressed: () => Navigator.pop(dialog),
-                    child: const Text('Cancel')),
-                TextButton(
-                    onPressed: () => Navigator.pop(dialog, 'here'),
-                    child: const Text('Play here')),
-                TextButton(
-                    onPressed: () => Navigator.pop(dialog, 'store'),
-                    child: const Text('Get Brave')),
-              ],
-            ));
-    if (!context.mounted) return;
-    if (choice == 'here') return launchYouTube(context, url);
-    if (choice != 'store') return;
-    try {
-      final opened = await kMusicChannel.invokeMethod<bool>('openBraveStore');
-      if (opened == true || !context.mounted) return;
-    } on PlatformException {
-      if (!context.mounted) return;
-    } on MissingPluginException {
-      if (!context.mounted) return;
-    }
-  }
-  if (!context.mounted) return;
   ScaffoldMessenger.of(context)
     ..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(
-      content: Text(useBrave
-          ? 'Search for Brave in your app store.'
-          : 'Could not open YouTube. Please try again.'),
+    ..showSnackBar(const SnackBar(
+      content: Text('Could not open YouTube. Please try again.'),
     ));
 }
 
@@ -149,7 +113,7 @@ class _YouTubeLibraryScreenState extends State<YouTubeLibraryScreen> {
         title: 'Library options',
         children: [
           for (final option in [
-            ('Open in Brave', Icons.lock_outline_rounded),
+            ('Listening mode', Icons.lock_outline_rounded),
             ('Open on YouTube', Icons.open_in_new_rounded),
             ('Rename', Icons.edit_outlined),
             ('Remove from library', Icons.remove_circle_outline_rounded),
@@ -160,8 +124,12 @@ class _YouTubeLibraryScreenState extends State<YouTubeLibraryScreen> {
                 onTap: () => Navigator.pop(context, option.$1)),
         ]);
     if (!mounted || action == null) return;
-    if (action == 'Open in Brave') {
-      await launchYouTube(context, item.url, useBrave: true);
+    if (action == 'Listening mode') {
+      await launchYouTube(context, item.url,
+          listening: true,
+          queue: item.isPlaylist
+              ? const []
+              : library.videos.map((v) => v.video!).toList());
       return;
     }
     if (action == 'Open on YouTube') {
@@ -230,7 +198,7 @@ class _YouTubeLibraryScreenState extends State<YouTubeLibraryScreen> {
               final videos = library.videos;
               void play(SavedYouTube item) {
                 launchYouTube(context, item.url,
-                    useBrave: item.isPlaylist && library.screenOff,
+                    listening: item.isPlaylist && library.screenOff,
                     queue: item.isPlaylist
                         ? const []
                         : videos.map((v) => v.video!).toList());
@@ -239,7 +207,7 @@ class _YouTubeLibraryScreenState extends State<YouTubeLibraryScreen> {
               Widget row(SavedYouTube item) => _SavedRow(
                   key: ValueKey(item.url),
                   item: item,
-                  inBrave: item.isPlaylist && library.screenOff,
+                  listening: item.isPlaylist && library.screenOff,
                   onTap: () => play(item),
                   options: library.busy ? null : () => _options(item));
               return CustomScrollView(
@@ -350,7 +318,7 @@ class _YouTubeLibraryScreenState extends State<YouTubeLibraryScreen> {
                               SettingRow(
                                 title: 'Screen off',
                                 subtitle:
-                                    'Open playlists in Brave. Tap Play all before locking your phone.',
+                                    'Use the built-in web player. Start playback before locking. Some videos may stop.',
                                 icon: Icons.lock_outline_rounded,
                                 trailing: GlassSwitch(
                                     value: library.screenOff,
@@ -407,11 +375,11 @@ class _SavedRow extends StatelessWidget {
   const _SavedRow(
       {super.key,
       required this.item,
-      required this.inBrave,
+      required this.listening,
       required this.onTap,
       required this.options});
   final SavedYouTube item;
-  final bool inBrave;
+  final bool listening;
   final VoidCallback onTap;
   final VoidCallback? options;
 
@@ -466,8 +434,8 @@ class _SavedRow extends StatelessWidget {
                                 Flexible(
                                     child: Text(
                                         item.isPlaylist
-                                            ? (inBrave
-                                                ? 'Open in Brave'
+                                            ? (listening
+                                                ? 'Listening mode'
                                                 : 'Play playlist')
                                             : 'Play video',
                                         style: T.caption)),

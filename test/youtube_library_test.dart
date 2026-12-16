@@ -197,7 +197,7 @@ void main() {
   });
 
   testWidgets(
-      'screen-off mode opens a real playlist in Brave and preserves the URL',
+      'screen-off mode opens a real playlist in the built-in player and preserves the URL',
       (t) async {
     storage = jsonEncode({
       'screenOff': true,
@@ -207,7 +207,7 @@ void main() {
     await tap(t, 'Library');
     await tap(t, 'YouTube playlists');
     await tap(t, 'Focus mix');
-    expect(launches.single['useBrave'], true);
+    expect(launches.single['listening'], true);
     expect(launches.single['url'], canonical);
     expect(launches.single['website'], false);
     await t.pumpWidget(const SizedBox.shrink());

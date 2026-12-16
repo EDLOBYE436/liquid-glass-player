@@ -55,6 +55,7 @@ class MainActivity : FlutterActivity() {
 
     private var playlistDialog: Dialog? = null
     private var playlistWeb: WebView? = null
+    private var listening = false
     private val playlistPrefs by lazy { getSharedPreferences("youtube_library", MODE_PRIVATE) }
 
     private var pendingImport: MethodChannel.Result? = null
@@ -96,24 +97,15 @@ class MainActivity : FlutterActivity() {
                             result.success(true)
                         }
                     }
-                    "openBraveStore" -> {
-                        result.success(runCatching {
-                            startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(
-                                "https://play.google.com/store/apps/details?id=com.brave.browser")))
-                            true
-                        }.getOrDefault(false))
-                    }
                     "openYouTube" -> {
                         val args = call.arguments as? Map<*, *>
                         val url = args?.get("url") as? String ?: ""
-                        if (args?.get("useBrave") == true) {
-                            result.success(openBrave(Uri.parse(url)))
-                            return@setMethodCallHandler
-                        }
                         val queue = (args?.get("queue") as? List<*>)?.filterIsInstance<String>().orEmpty()
-                        val embedded = args?.get("website") != true &&
-                            runCatching { showPlaylist(url, queue) }.getOrDefault(false)
-                        result.success(embedded || openYouTube(url))
+                        val uri = Uri.parse(url)
+                        if (uri.path in setOf("/watch","/playlist")) {
+                            val web = args?.get("listening") == true || args?.get("website") == true
+                            result.success(runCatching { showPlaylist(url, queue, web) }.getOrDefault(false))
+                        } else result.success(openYouTube(url))
                     }
                     "scanSongs" -> MusicEngine.scan { songs -> result.success(songs) }
                     else -> {
@@ -142,17 +134,8 @@ class MainActivity : FlutterActivity() {
             })
     }
 
-    private fun openBrave(uri: Uri): Boolean {
-        if (uri.scheme != "https" || uri.authority != "www.youtube.com" ||
-            uri.path !in setOf("/watch", "/playlist")) return false
-        return runCatching {
-            startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage("com.brave.browser"))
-            true
-        }.getOrDefault(false)
-    }
-
     @android.annotation.SuppressLint("SetJavaScriptEnabled")
-    private fun showPlaylist(url: String, queue: List<String>): Boolean {
+    private fun showPlaylist(url: String, queue: List<String>, webMode: Boolean): Boolean {
         val uri = Uri.parse(url)
         if (uri.scheme != "https" || uri.authority != "www.youtube.com" ||
             uri.path !in setOf("/playlist", "/watch")) return false
@@ -161,8 +144,8 @@ class MainActivity : FlutterActivity() {
         val validId = Regex("[a-zA-Z0-9_-]{11}")
         if (video != null && !validId.matches(video)) return false
         if (list != null) {
-            if (list == "LL" || list == "WL" || !Regex("[a-zA-Z0-9_-]{2,128}").matches(list)) return false
-        } else if (video == null || !queue.contains(video) || !queue.all { validId.matches(it) }) return false
+            if (!Regex("[a-zA-Z0-9_-]{2,128}").matches(list)) return false
+        } else if (video == null || (queue.isNotEmpty() && !queue.contains(video)) || !queue.all { validId.matches(it) }) return false
 
         val origin = "https://$packageName"
         val vars = JSONObject().put("origin", origin).put("autoplay", 1)
@@ -185,6 +168,7 @@ class MainActivity : FlutterActivity() {
             it.readText().replace("__PLAYER_OPTIONS__", options.toString())
         }
         playlistDialog?.dismiss()
+        listening = webMode || list == "LL" || list == "WL"
         val dialog = Dialog(this, android.R.style.Theme_Material_NoActionBar)
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -199,10 +183,10 @@ class MainActivity : FlutterActivity() {
             }
         }
         val bar = LinearLayout(this)
-        fun website() {
+        fun website(link: Uri = uri) {
             if (!dialog.isShowing) return
-            dialog.dismiss()
-            openYouTube(url)
+            listening = true
+            playlistWeb?.loadUrl(link.toString())
         }
         fun addButton(label: String, action: () -> Unit) {
             val button = Button(this).apply {
@@ -215,6 +199,10 @@ class MainActivity : FlutterActivity() {
             bar.addView(button, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         }
         addButton("Done") { dialog.dismiss() }
+        addButton("Player") {
+            listening = false
+            playlistWeb?.loadDataWithBaseURL("$origin/", html, "text/html", "UTF-8", null)
+        }
         addButton("YouTube") { website() }
         val web = WebView(this).apply {
             setBackgroundColor(Color.rgb(19, 12, 39))
@@ -227,6 +215,11 @@ class MainActivity : FlutterActivity() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     if (!request.isForMainFrame) return false
                     val message = request.url
+                    if (listening) {
+                        val host = message.host.orEmpty()
+                        return message.scheme != "https" ||
+                            (host != "youtube.com" && !host.endsWith(".youtube.com") && host != "youtu.be")
+                    }
                     if (message.scheme == "liquid-player" && message.host == "screen-off") {
                         val id = message.getQueryParameter("v") ?: video
                         val link = if (id != null && validId.matches(id) &&
@@ -242,11 +235,7 @@ class MainActivity : FlutterActivity() {
                                 ?.let { target.appendQueryParameter("t", it.toString()) }
                             target.build()
                         } else uri
-                        view.post {
-                            if (dialog.isShowing) {
-                                if (openBrave(link)) dialog.dismiss() else view.evaluateJavascript("noBrave()", null)
-                            }
-                        }
+                        view.post { website(link) }
                         return true
                     }
                     if (request.url.scheme == "liquid-player" || request.hasGesture()) {
@@ -267,17 +256,19 @@ class MainActivity : FlutterActivity() {
             if (playlistDialog === dialog) {
                 playlistDialog = null
                 playlistWeb = null
+                listening = false
             }
         }
         dialog.show()
         playlistDialog = dialog
         playlistWeb = web
-        web.loadDataWithBaseURL("$origin/",html,"text/html","UTF-8",null)
+        if (listening) web.loadUrl(url)
+        else web.loadDataWithBaseURL("$origin/",html,"text/html","UTF-8",null)
         return true
     }
 
     override fun onPause() {
-        playlistWeb?.onPause()
+        if (!listening) playlistWeb?.onPause()
         super.onPause()
     }
 

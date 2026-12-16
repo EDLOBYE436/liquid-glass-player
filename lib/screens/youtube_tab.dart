@@ -214,12 +214,12 @@ class _YouTubeTabState extends State<YouTubeTab> {
               },
             ),
             SettingRow(
-              title: 'Open in Brave',
-              subtitle: 'Screen-off listening',
+              title: 'Listening mode',
+              subtitle: 'Built-in player · Screen-off support varies',
               icon: Icons.lock_outline_rounded,
               onTap: () {
                 _focus.unfocus();
-                launchYouTube(context, media, useBrave: true);
+                launchYouTube(context, media, listening: true);
               },
             ),
             SettingRow(

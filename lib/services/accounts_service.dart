@@ -26,7 +26,7 @@ class AccountsService extends ChangeNotifier {
 
   Future<bool> open(Uri uri,
       {bool website = false,
-      bool useBrave = false,
+      bool listening = false,
       List<String> queue = const []}) async {
     if (_busy ||
         uri.scheme != 'https' ||
@@ -36,7 +36,7 @@ class AccountsService extends ChangeNotifier {
     _busy = true;
     try {
       return await _bridge.openYouTube(uri.toString(),
-          website: website, useBrave: useBrave, queue: queue);
+          website: website, listening: listening, queue: queue);
     } finally {
       _busy = false;
     }
