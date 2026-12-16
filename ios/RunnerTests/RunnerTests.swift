@@ -152,6 +152,40 @@ final class RunnerTests: XCTestCase {
     XCTAssertEqual(repeated["completed"] as? Bool, false)
   }
 
+  @MainActor
+  func testQueueSkipsMissingLocalFilesAndStopsAfterOnePass() async throws {
+    let bridge = MusicBridge()
+    let folder = FileManager.default.temporaryDirectory
+    let url = folder.appendingPathComponent(UUID().uuidString + ".wav")
+    let missing = folder.appendingPathComponent(UUID().uuidString + ".wav")
+    try writeTone(to: url)
+    defer {
+      _ = invoke(bridge, "stop")
+      try? FileManager.default.removeItem(at: url)
+    }
+    let rows: [[String: Any]] = [
+      ["key": 1, "uri": url.absoluteString],
+      ["key": 2, "uri": missing.absoluteString],
+      ["key": 3, "uri": url.absoluteString]
+    ]
+    let plan: [String: Any] = ["rows":rows, "key":1]
+    let args: [String: Any] = ["uri":url.absoluteString, "plan":plan]
+    XCTAssertEqual(invoke(bridge,"play",args) as? Bool,true)
+    _ = invoke(bridge,"seek",3650)
+    try await Task.sleep(nanoseconds: 1_600_000_000)
+    let third = try snapshot(bridge)
+    XCTAssertEqual(third["slot"] as? Int,3)
+    XCTAssertEqual(third["playing"] as? Bool,true)
+    XCTAssertNil(third["error"])
+    let gone: [[String: Any]] = [1,2,3].map { ["key":$0,"uri":missing.absoluteString] }
+    _ = invoke(bridge,"queuePlan",["rows":gone, "repeat":"all"])
+    _ = invoke(bridge,"seek",3650)
+    try await Task.sleep(nanoseconds: 1_600_000_000)
+    let stopped = try snapshot(bridge)
+    XCTAssertEqual(stopped["playing"] as? Bool,false)
+    XCTAssertNotNil(stopped["error"])
+  }
+
   func testHomePlayerUsesBundledDocument() throws {
     let html = try InlineVideo.document(["list": "PLtest"])
     XCTAssertTrue(html.contains("window.transport"))

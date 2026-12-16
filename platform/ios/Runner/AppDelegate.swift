@@ -178,38 +178,46 @@ final class MusicBridge: NSObject, UIDocumentPickerDelegate, AVAudioPlayerDelega
       completedFlag = true
       return
     }
-    let next: Int
+    // Inspect each eligible slot at most once. Missing Files entries must
+    // neither strand the lock-screen Next button nor create a retry loop.
+    handoff = nil
+    let order: [Int]
     if manual == nil && repeatMode == "one" {
-      next = index
+      order = [index]
     } else if shuffle && manual != -1 {
-      next = slots.indices.filter { $0 != index }.randomElement() ?? index
-    } else if let direction = manual {
-      next = (index + slots.count + direction) % slots.count
-    } else if index + 1 < slots.count {
-      next = index + 1
-    } else if repeatMode == "all" {
-      next = 0
+      order = slots.count == 1 ? [index] : slots.indices.filter { $0 != index }.shuffled()
+    } else if manual != nil || repeatMode == "all" {
+      let direction = manual ?? 1
+      order = (1...slots.count).map { (index + slots.count + direction * $0) % slots.count }
     } else {
+      order = Array(slots.indices.dropFirst(index + 1))
+    }
+    if order.isEmpty {
       playing = false
       completedFlag = true
       publish()
       return
     }
-    let item = slots[next]
-    // An online item needs the visible Flutter player.
-    guard item.url.isFileURL else {
-      pause()
-      handoff = item.key
-      publish()
-      return
-    }
-    do {
-      volume = baseVolume
-      try start(item.url, at: 0, autoplay: true)
+    for candidate in order {
+      let item = slots[candidate]
+      // An online item needs the visible Flutter player.
+      guard item.url.isFileURL else {
+        pause()
+        failure = nil
+        handoff = item.key
+        publish()
+        return
+      }
       activeKey = item.key
-    } catch {
-      playing = false
-      failure = "Next track: " + error.localizedDescription
+      do {
+        volume = baseVolume
+        try start(item.url, at: 0, autoplay: true)
+        publish()
+        return
+      } catch {
+        playing = false
+        failure = "Next track: " + error.localizedDescription
+      }
     }
     publish()
   }
@@ -675,6 +683,7 @@ final class MusicBridge: NSObject, UIDocumentPickerDelegate, AVAudioPlayerDelega
   }
 
   private func resume() throws {
+    handoff = nil
     try activate()
     if let player = direct {
       guard player.play() else { throw problem(5, "Could not restart audio.") }
@@ -689,6 +698,7 @@ final class MusicBridge: NSObject, UIDocumentPickerDelegate, AVAudioPlayerDelega
   }
 
   private func seek(toMilliseconds ms: Int) {
+    handoff = nil
     let target = max(0, min(Double(ms) / 1000.0, durationSeconds))
     completedFlag = false
     if let player = direct {
